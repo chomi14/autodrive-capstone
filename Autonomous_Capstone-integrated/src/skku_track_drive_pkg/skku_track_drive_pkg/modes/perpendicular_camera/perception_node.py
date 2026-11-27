@@ -11,7 +11,7 @@ from sensor_msgs.msg import Image
 from std_msgs.msg import String
 
 from .configuration import VISION_FIELDS, FRONT_VISION_FIELDS, REAR_VISION_FIELDS, TUNING_TOPIC, load_config
-from .model import SegmentModel
+from .model import ParkingModels
 from .observations import Observation
 from .perception import extract, orient_image
 
@@ -31,7 +31,7 @@ class ParkingPerceptionNode(Node):
             self.cfg['model_path'] = self.get_parameter('model_override').value
         self.timeout = data['control'].get('observation_timeout_s', .5)
         self.tuning_revision = 0
-        self.model = SegmentModel(self.cfg)
+        self.model = ParkingModels(self.cfg)
         self.bridge = CvBridge()
         self.last_stamp = 0
         self.last_clock_ns = self.get_clock().now().nanoseconds

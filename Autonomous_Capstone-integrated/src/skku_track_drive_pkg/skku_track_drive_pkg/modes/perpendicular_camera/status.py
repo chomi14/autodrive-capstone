@@ -26,6 +26,22 @@ REASONS = {
     'FINISHED': '출차 완료',
     'ROS_CLOCK_MOVED_BACKWARD_RESET_REQUIRED': 'ROS 시계 역행 — 초기화 필요',
     'UNKNOWN_STATE': '알 수 없는 주차 상태',
+    'PL_ROW_ALIGNED': '평행 구획 열과 나란해짐 — 진입점 접근 시작',
+    'PL_ROADSIDE_MISSING': '전방 도로변 선(parallel_roadside_line) 미검출',
+    'PL_PAUSE': '평행주차 후진 전 정지',
+    'PL_PAUSE_COMPLETE': '평행주차 후진 전 정지 완료',
+    'PL_REAR_STOP_REACHED': '후방 기준 차 정지 거리 도달',
+    'PL_REFERENCE_VEHICLES_MISSING': '전·후방 기준 차량 미검출',
+    'PL_CENTERED': '평행 칸 중앙 정렬 완료',
+    'PL_ADJUST_BLOCKED': '기준 차와 최소 거리 — 중앙 맞춤 중단',
+    'PL_PARKED': '평행주차 완료 — 정지 유지',
+    'PL_HOLD_COMPLETE': '평행주차 정지 유지 시간 완료',
+    'PL_EXIT_RIGHT_COMPLETE': '평행 출차 우조향 완료',
+    'PL_EXIT_LEFT_COMPLETE': '평행 출차 좌조향 완료',
+    'PL_FRONT_TOO_CLOSE': '전방 기준 차와 최소 거리 — 정지',
+    'PL_REAR_TOO_CLOSE': '후방 기준 차와 최소 거리 — 정지',
+    'PL_OUT_LINE_NOT_FOUND': 'OUT선 미검출 — 제한 시간 초과',
+    'PL_OUT_REACHED': 'OUT선 통과 — 미션 종료',
 }
 
 GATE_REASONS = {
@@ -59,6 +75,14 @@ def reason_text(reason):
         return f'전방 평행주차선 미검출 — 좌회전 전진 {duration} 경과로 정지'
     if code == 'RIGHT_REVERSE_COMPLETE':
         return f'고정 우조향 후진 {detail}초 완료'
+    if code == 'PL_ENTRY_REACHED':
+        return f'기준 차 {detail}대 통과 — 평행주차 진입점 도달'
+    if code == 'PL_ARC_LEFT_COMPLETE':
+        return f'좌조향 후진 {detail}초 완료'
+    if code == 'PL_ARC_RIGHT_TIME_LIMIT':
+        return f'우조향 후진 상한 {detail}초 도달'
+    if code == 'PL_ADJUST_TIMEOUT':
+        return f'중앙 맞춤 {detail}초 초과 — 현재 위치에서 정지'
     if code == 'STATE_TIMEOUT':
         return f'상태 제한 시간 초과 ({detail})'
     if code == 'OBSERVATION_LOSS_TIMEOUT':

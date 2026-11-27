@@ -21,6 +21,8 @@ FRONT_LIMIT_DEFAULTS = {
 FRONT_VISION_FIELDS = tuple(FRONT_LIMIT_DEFAULTS)
 REAR_VISION_FIELDS = ('roi_band_ratio', 'parking_width_ratio', 'pair_min_separation_ratio',
                       'pair_max_angle_rad')
+PARALLEL_CLASS_KEYS = ('vehicle', 'parallel_roadside_line')
+PARALLEL_CAMERA_DEFAULTS = {'parallel_classes': {}, 'parallel_model_path': ''}
 LEGACY_CONTROL_FIELDS = ('confirm_frames', 'align_confirm_frames', 'align_yaw_min_rad',
                          'align_yaw_error_max_rad')
 
@@ -36,10 +38,13 @@ def load_config(path):
     for key in LEGACY_CONTROL_FIELDS:
         data['control'].pop(key, None)
     data['front'] = {**FRONT_LIMIT_DEFAULTS, **data['front']}
-    data['control'].setdefault('front_limit_stop_y', ControlConfig.front_limit_stop_y)
-    data['control'].setdefault('align_fallback_s', ControlConfig.align_fallback_s)
-    data['control'].setdefault('reverse_right_s', ControlConfig.reverse_right_s)
+    # Older YAML files receive every newer control field at its default.
+    for item in fields(ControlConfig):
+        data['control'].setdefault(item.name, item.default)
     data['rear'].setdefault('roi_band_ratio', 0.0)
+    for role in ('front', 'rear'):
+        for key, value in PARALLEL_CAMERA_DEFAULTS.items():
+            data[role].setdefault(key, copy.deepcopy(value))
     return data
 
 
@@ -57,7 +62,7 @@ def validate_config(data):
             'min_longitudinal_span_ratio'}
     for role in ('front', 'rear'):
         view = data[role]
-        optional = {'roi_band_ratio'} if role == 'rear' else set(FRONT_VISION_FIELDS)
+        optional = ({'roi_band_ratio'} if role == 'rear' else set(FRONT_VISION_FIELDS)) | set(PARALLEL_CAMERA_DEFAULTS)
         if not isinstance(view, dict) or not keys <= set(view) <= keys | optional:
             raise ValueError(f'{role}: missing/unknown camera configuration keys')
         band = view.get('roi_band_ratio', 0.0)
@@ -104,9 +109,20 @@ def validate_config(data):
         expected = {'parking_lot', 'parking_space', 'out_line'} if role == 'front' else {'parking_space', 'end_line'}
         if not isinstance(view['classes'], dict) or set(view['classes']) != expected:
             raise ValueError(f'{role}.classes must map {sorted(expected)} to model class NAMES')
+        parallel = view.get('parallel_classes', {})
+        if not isinstance(parallel, dict) or set(parallel) - set(PARALLEL_CLASS_KEYS):
+            raise ValueError(f'{role}.parallel_classes may map only {list(PARALLEL_CLASS_KEYS)}')
+        extra_model = view.get('parallel_model_path', '')
+        if not isinstance(extra_model, str):
+            raise ValueError(f'{role}.parallel_model_path must be a string (empty = main model)')
+        if extra_model and not parallel:
+            raise ValueError(f'{role}.parallel_model_path needs parallel_classes')
         names = list(view['classes'].values())
-        if any(not isinstance(x, str) or not x for x in names) or len(set(names)) != len(names):
-            raise ValueError('Class names must be nonempty and unique')
+        # Classes read from the SAME model must not share an actual name.
+        same_model = names + ([] if extra_model else list(parallel.values()))
+        for group in (same_model, list(parallel.values())):
+            if any(not isinstance(x, str) or not x for x in group) or len(set(group)) != len(group):
+                raise ValueError('Class names must be nonempty and unique')
     front = {**FRONT_LIMIT_DEFAULTS, **data['front']}
     x_min, x_max, y_min, y_max, white, span = (front[key] for key in FRONT_VISION_FIELDS)
     if (not _finite([x_min, x_max, y_min, y_max, span]) or not 0 <= x_min < x_max <= 1

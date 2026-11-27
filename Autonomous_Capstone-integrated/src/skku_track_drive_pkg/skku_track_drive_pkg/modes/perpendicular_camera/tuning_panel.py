@@ -35,6 +35,43 @@ CONTROL_GROUPS = {
         'exit_angle_gain': 'Exit yaw gain',
         'final_straight_s': 'Final straight (s)',
     },
+    'Parallel: approach and reverse': {
+        'parallel_enabled': '수직주차 후 평행주차 이어서 진행',
+        'pl_turn_steering': '출차 후 회전 조향 (+우/−좌)',
+        'pl_turn_done_yaw_rad': '열과 나란함 판정 각도 (rad)',
+        'pl_line_target_x': '접근 시 전방 도로변 선 목표 x (0–1)',
+        'pl_position_gain': '접근 위치 gain',
+        'pl_angle_gain': '접근 각도 gain',
+        'pl_approach_pwm': '접근 PWM',
+        'pl_approach_timeout_s': '접근 제한 시간 (초)',
+        'pl_entry_vehicle_index': '몇 번째 통과 차에서 진입 (1–4)',
+        'pl_entry_x': '진입점: 후방 앞 기준 차 x (0–1)',
+        'pl_entry_x_tolerance': '진입점 x 허용 오차',
+        'pl_entry_y': '진입점: 후방 앞 기준 차 y (0–1)',
+        'pl_entry_hysteresis_y': '진입 판정 여유 y',
+        'pl_pause_s': '후진 전 정지 (초)',
+        'pl_reverse_pwm': '후진 PWM',
+        'pl_arc_left_s': '좌조향 후진 시간 (초)',
+        'pl_arc_right_max_s': '우조향 후진 상한 (초)',
+        'pl_rear_stop_y': '우조향 후진 정지: 후방 뒤차 y',
+    },
+    'Parallel: center, hold and exit': {
+        'pl_front_center_y': '중앙: 전방 앞차 y',
+        'pl_rear_center_y': '중앙: 후방 뒤차 y',
+        'pl_center_tolerance_y': '중앙 허용 오차 y',
+        'pl_adjust_pwm': '중앙 맞춤 PWM',
+        'pl_adjust_timeout_s': '중앙 맞춤 제한 (초)',
+        'pl_front_min_y': '안전: 전방 차 최소 거리 y',
+        'pl_rear_min_y': '안전: 후방 차 최소 거리 y',
+        'pl_safety_x_min': '안전 판단 영역 왼쪽 x',
+        'pl_safety_x_max': '안전 판단 영역 오른쪽 x',
+        'pl_hold_s': '평행주차 정차 (초, 5 이상)',
+        'pl_exit_pwm': '출차·OUT PWM',
+        'pl_exit_right_s': '출차 우조향 시간 (초)',
+        'pl_exit_left_s': '출차 좌조향 시간 (초)',
+        'pl_to_out_max_s': 'OUT선 찾기 제한 (초)',
+        'pl_out_overrun_s': 'OUT선 통과 후 직진 (초)',
+    },
     'Vehicle and timing': {
         'forward_pwm': 'Forward PWM',
         'reverse_pwm': 'Reverse PWM magnitude',
@@ -158,6 +195,13 @@ class TuningPanel:
                 for variable, item in zip(variables, value if isinstance(value, list) else [value]):
                     variable.set(item)
         self.loading = False
+
+    def set_control(self, key, value):
+        """Write one control value into its editable field (marks the draft dirty)."""
+        variables = self.fields.get(('control', key))
+        if not variables:
+            raise ValueError(f'control.{key}: settings not loaded yet')
+        variables[0].set(str(value))
 
     def changes(self):
         changes = {section: {} for section in ('control', 'front', 'rear')}

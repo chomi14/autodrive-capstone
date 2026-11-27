@@ -46,6 +46,8 @@ def assemble(context, preview):
     for role in ('front', 'rear'):
         overrides[role] = model_path(LaunchConfiguration(role + '_model').perform(context) or data[role]['model_path'])
         devices[role] = LaunchConfiguration(role + '_camera_device').perform(context) or data[role]['device']
+        if data[role].get('parallel_model_path'):
+            model_path(data[role]['parallel_model_path'])  # fail before sensors/serial start
     if source == 'camera':
         a, b = (os.path.realpath(devices[role]) for role in ('front', 'rear'))
         if a == b or (os.path.exists(a) and os.path.exists(b) and os.path.samefile(a, b)):

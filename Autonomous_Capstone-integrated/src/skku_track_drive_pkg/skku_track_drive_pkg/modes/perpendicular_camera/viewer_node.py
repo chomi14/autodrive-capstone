@@ -18,6 +18,7 @@ from std_msgs.msg import Bool, String
 from std_srvs.srv import Trigger
 
 from .configuration import CAPTURE_FIELDS, TUNING_TOPIC
+from .parallel import TEACH_ACTIONS, teach_values
 from .status import gate_reason_text, reason_text
 from .tuning_panel import TuningPanel
 
@@ -65,7 +66,7 @@ class CameraParkingViewer(Node):
 
     def build_window(self):
         self.root = tk.Tk()
-        self.root.title('Perpendicular parking | ' + ('PREVIEW' if self.preview else 'LIVE'))
+        self.root.title('Camera parking (수직→평행) | ' + ('PREVIEW' if self.preview else 'LIVE'))
         self.root.geometry('1260x760')
         self.root.minsize(840, 520)
         self.root.protocol('WM_DELETE_WINDOW', lambda: self.handle_key('q'))
@@ -89,11 +90,32 @@ class CameraParkingViewer(Node):
         self.video = tk.Canvas(body, background='#141414', highlightthickness=0)
         self.video.pack(side='left', fill='both', expand=True)
         self.video_image = self.video.create_image(0, 0, anchor='nw')
+        teach = ttk.LabelFrame(settings, text='평행주차 티칭 — 차를 원하는 위치에 세우고 누르기', padding=6)
+        teach.pack(fill='x', pady=(0, 6))
+        for action, (label, _) in TEACH_ACTIONS.items():
+            ttk.Button(teach, text=label, command=lambda action=action: self.teach(action)).pack(fill='x', pady=1)
+        ttk.Label(teach, text='값은 설정칸에만 들어갑니다. Apply → Save YAML(P)로 확정하세요.',
+                  wraplength=380).pack(fill='x', pady=(3, 0))
         self.panel = TuningPanel(settings, self.mark_dirty)
 
     def mark_dirty(self):
         self.dirty = True
         self.feedback.set('Unapplied settings. Stop and apply, or reload.')
+
+    def teach(self, action):
+        """Copy what the cameras see NOW into the matching control fields."""
+        if self.snapshot is None or self.pending_revision is not None:
+            self.feedback.set('제어기 설정을 받는 중입니다. 잠시 후 다시 누르세요.')
+            return
+        try:
+            values = teach_values(action, self.status.get('observations'))
+            for key, value in values.items():
+                self.panel.set_control(key, value)
+        except ValueError as exc:
+            self.feedback.set(str(exc))
+            return
+        shown = ', '.join(f'{key}={value}' for key, value in values.items())
+        self.feedback.set(f'{TEACH_ACTIONS[action][0]}: {shown} — Stop 상태에서 Apply 후 Save YAML(P)')
 
     def on_challenge(self, message):
         self.challenge = message.data
@@ -242,6 +264,18 @@ class CameraParkingViewer(Node):
                         row = round(cfg['control'][key] * (nh-1))
                         cv2.line(frame, (left, row), (right, row), color, 1)
                         cv2.putText(frame, key, (4, max(12, row-4)), cv2.FONT_HERSHEY_SIMPLEX, .35, color, 1)
+            if self.snapshot and view == 'oriented' and self.snapshot['config']['control'].get('parallel_enabled'):
+                control = self.snapshot['config']['control']
+                rows = ([('pl_front_center_y', (90, 220, 90)), ('pl_front_min_y', (60, 60, 255))] if role == 'front' else
+                        [('pl_entry_y', (255, 200, 60)), ('pl_rear_stop_y', (60, 190, 255)),
+                         ('pl_rear_center_y', (90, 220, 90)), ('pl_rear_min_y', (60, 60, 255))])
+                for key, color in rows:
+                    row = round(control[key] * (nh-1))
+                    cv2.line(frame, (0, row), (nw-1, row), color, 1)
+                    cv2.putText(frame, key, (4, max(12, row-4)), cv2.FONT_HERSHEY_SIMPLEX, .35, color, 1)
+                if role == 'rear':
+                    column = round(control['pl_entry_x'] * (nw-1))
+                    cv2.line(frame, (column, 0), (column, nh-1), (255, 200, 60), 1)
             panel[y:y+nh, x:x+nw] = frame
             age = time.monotonic()-arrived
             label += f'  {iw}x{ih}  {age:.2f}s'
@@ -281,6 +315,18 @@ class CameraParkingViewer(Node):
             f"전방 칸 연속 미검출 {s.get('missing_count', 0)}회   평행주차선 y {limit_y}   "
             f"종료선 y {end_y}   출차선 y {exit_y}   오차 {s.get('errors', {})}",
         ]
+        parallel = s.get('parallel') or {}
+        if parallel.get('enabled'):
+            def nearest(view):
+                items = [v for v in (view or {}).get('vehicles', []) if not v['truncated']]
+                return max(items, key=lambda v: v['y']) if items else None
+            fv, rv = nearest(front), nearest(rear)
+            road = front.get('roadside') or {}
+            lines.append(
+                f"평행  통과 기준 차 {parallel.get('passed', 0)}대   "
+                f"전방 차 y {format(fv['y'], '.3f') if fv else '—'}   "
+                f"후방 차 x,y {format(rv['x'], '.3f') + ', ' + format(rv['y'], '.3f') if rv else '—'}   "
+                f"도로변 선 x {format(road['x'], '.3f') if road.get('found') else '미검출'}")
         if s.get('transition'):
             lines.append(s['transition'])
         if self.snapshot:

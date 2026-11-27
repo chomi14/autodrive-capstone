@@ -28,13 +28,49 @@ control:
   reverse_right_s: 3.0
   end_steering_y: 0.78125  # reference 1000 pixels / 1280
   end_stop_y: 0.9765625  # reference 1250 pixels / 1280; tune on the vehicle
-  stopped_hold_s: 3.0
+  stopped_hold_s: 6.0  # rule 4.4.4: hold a valid parked state for 5 s or more
   exit_enabled: true
   escape_s: 1.5
   outline_finish_y: 0.90
   final_straight_s: 2.5
   search_timeout_s: 60.0
   maneuver_timeout_s: 25.0
+  # --- Parallel parking after the perpendicular exit (mission 2) ---
+  # EXAMPLE ONLY. Vehicle y = nearest-point row of a reference vehicle in the
+  # ORIGINAL camera image (0 top/far, 1 bottom/near). Use the GUI teach buttons.
+  parallel_enabled: false  # true: ESCAPE -> parallel parking instead of TURN_RIGHT
+  pl_turn_steering: 7
+  pl_turn_done_yaw_rad: 0.15
+  pl_line_target_x: 0.25
+  pl_position_gain: 14.0
+  pl_angle_gain: 8.0
+  pl_approach_pwm: 60
+  pl_approach_timeout_s: 30.0
+  pl_entry_vehicle_index: 2  # 1 if the first reference vehicle is already behind after the turn
+  pl_entry_x: 0.8
+  pl_entry_x_tolerance: 0.15
+  pl_entry_y: 0.62
+  pl_entry_hysteresis_y: 0.05
+  pl_pause_s: 0.7
+  pl_reverse_pwm: 60
+  pl_arc_left_s: 2.0
+  pl_arc_right_max_s: 3.0
+  pl_rear_stop_y: 0.85
+  pl_front_center_y: 0.78
+  pl_rear_center_y: 0.8
+  pl_center_tolerance_y: 0.02
+  pl_adjust_pwm: 50
+  pl_adjust_timeout_s: 8.0
+  pl_front_min_y: 0.95
+  pl_rear_min_y: 0.95
+  pl_safety_x_min: 0.25
+  pl_safety_x_max: 0.75
+  pl_hold_s: 6.0
+  pl_exit_pwm: 60
+  pl_exit_right_s: 1.5
+  pl_exit_left_s: 1.5
+  pl_to_out_max_s: 10.0
+  pl_out_overrun_s: 0.8
 
 front:
   device: /dev/video0
@@ -65,6 +101,12 @@ front:
   limit_y_max: 0.92
   limit_white_min: 165
   limit_min_span: 0.12
+  # Parallel parking classes. Empty = off. Map to ACTUAL model class names, e.g.
+  # {vehicle: vehicle, parallel_roadside_line: parallel_roadside_line}.
+  # parallel_model_path empty = read them from model_path (one merged model);
+  # otherwise a second model runs on the same frame (more GPU time).
+  parallel_classes: {}
+  parallel_model_path: ''
 
 rear:
   device: /dev/video2
@@ -89,5 +131,11 @@ rear:
   pair_min_separation_ratio: 0.2777777777777778  # reference 200 pixels / 720
   pair_max_angle_rad: 0.6981317007977318  # reference 40 degrees
   min_longitudinal_span_ratio: 0.0234375
+  # Parallel parking classes. Empty = off. Map to ACTUAL model class names, e.g.
+  # {vehicle: vehicle, parallel_roadside_line: parallel_roadside_line}.
+  # parallel_model_path empty = read them from model_path (one merged model);
+  # otherwise a second model runs on the same frame (more GPU time).
+  parallel_classes: {}
+  parallel_model_path: ''
 
 save_path: ~/.config/autodrive/perpendicular_camera.yaml

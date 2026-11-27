@@ -210,13 +210,16 @@ class CameraParkingController(Node):
             'calibration_confirmed': self.core.p.calibration_confirmed,
             'active_elapsed_s': self.core.elapsed, 'loss_watchdog_s': self.core.loss_elapsed,
             'missing_count': self.core.missing_count,
+            'parallel': {'passed': self.core.pl_passed, 'entry_armed': self.core.pl_entry_armed,
+                         'enabled': self.core.p.parallel_enabled},
             'errors': self.core.errors, 'steering': command.steering, 'pwm': command.left_speed,
             'observations': {role: None if obs is None else {
                 'stamp_ns': obs.stamp_ns, 'frame_id': obs.frame_id, 'valid': obs.valid,
                 'source_age_s': (stamp-obs.stamp_ns)/1e9,
                 'arrival_age_s': now-self.received[role], 'error': obs.error,
                 'space_found': obs.space_found, 'line': vars(obs.line), 'space': vars(obs.space),
-                'end': vars(obs.end), 'outline': vars(obs.outline), 'front_limit': vars(obs.front_limit)}
+                'end': vars(obs.end), 'outline': vars(obs.outline), 'front_limit': vars(obs.front_limit),
+                'roadside': vars(obs.roadside), 'vehicles': [vars(v) for v in obs.vehicles]}
                 for role, obs in self.observations.items()},
         }
         self.status_pub.publish(String(data=json.dumps(status, allow_nan=False)))

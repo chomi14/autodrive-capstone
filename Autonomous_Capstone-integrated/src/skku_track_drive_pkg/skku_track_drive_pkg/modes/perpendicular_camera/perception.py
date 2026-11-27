@@ -4,12 +4,13 @@ Reimplements the reference's left boundary / rear Hough center / end stripe
 ideas. It intentionally rejects ambiguous/missing geometry rather than using
 old values. All Line x/y outputs are normalized; yaw uses BEV pixel axes.
 """
+from dataclasses import replace
 import math
 
 import cv2
 import numpy as np
 
-from .observations import Line, Observation, axis_error
+from .observations import Line, Observation, Vehicle, axis_error
 
 
 def orient_image(frame, rotate_deg, flip_horizontal):
@@ -181,6 +182,34 @@ def front_limit_geometry(bev, exit_mask, cfg):
     return nearest, endpoints
 
 
+def vehicle_points(polygons, w, h, border_px=2):
+    """Nearest point (lowest pixel) of each vehicle polygon in the ORIGINAL image.
+
+    BEV is not used: a vehicle body is above the ground plane and would be
+    stretched. truncated: the polygon touches the left/right image border.
+    """
+    vehicles = []
+    for polygon in polygons:
+        points = np.asarray(polygon, dtype=np.float32)
+        if points.ndim != 2 or points.shape[1] != 2 or len(points) < 3 or not np.isfinite(points).all():
+            continue
+        points = np.clip(points, [0, 0], [w-1, h-1])
+        lowest = points[int(np.argmax(points[:, 1]))]
+        truncated = bool(points[:, 0].min() <= border_px or points[:, 0].max() >= w-1-border_px)
+        vehicles.append(Vehicle(float(lowest[0]/(w-1)), float(lowest[1]/(h-1)), truncated))
+    vehicles.sort(key=lambda v: -v.y)
+    return tuple(vehicles)
+
+
+def longitudinal(mask):
+    """Longitudinal BEV line through a painted mask, extended to the bottom row."""
+    h, w = mask.shape
+    ys, xs = np.nonzero(mask)
+    if len(xs) < 4 or np.ptp(ys) < h * .05:
+        return Line()
+    return _bottom_line(_fit(np.column_stack((xs, ys)), True), w, h)
+
+
 def extract(frame, polygons, cfg, role, stamp_ns, frame_id=''):
     """polygons: canonical class -> list of polygons in this oriented image."""
     h, w = frame.shape[:2]
@@ -189,7 +218,8 @@ def extract(frame, polygons, cfg, role, stamp_ns, frame_id=''):
                                        np.float32(cfg['persp_dst']).reshape(4, 2)*scale)
     bev = cv2.warpPerspective(frame, matrix, (w, h))
     masks = {}
-    for name in cfg['classes']:
+    parallel = cfg.get('parallel_classes') or {}
+    for name in list(cfg['classes']) + [key for key in parallel if key != 'vehicle']:
         mask = np.zeros((h, w), np.uint8)
         for polygon in polygons.get(name, []):
             points = np.asarray(polygon, dtype=np.float32)
@@ -218,6 +248,10 @@ def extract(frame, polygons, cfg, role, stamp_ns, frame_id=''):
             roi = cv2.morphologyEx(roi, cv2.MORPH_GRADIENT, np.ones((size, size), np.uint8))
         obs = Observation(stamp_ns, role, frame_id, space_found=space_found,
                           space=rear_center(bev, roi, cfg), end=stripe(masks['end_line']))
+    if parallel:
+        vehicles = vehicle_points(polygons.get('vehicle', []), w, h) if 'vehicle' in parallel else ()
+        roadside = longitudinal(masks['parallel_roadside_line']) if 'parallel_roadside_line' in parallel else Line()
+        obs = replace(obs, vehicles=vehicles, roadside=roadside)
     segmentation = frame.copy()
     for i, (name, items) in enumerate(polygons.items()):
         color = ((60+i*65) % 255, (220-i*45) % 255, (80+i*80) % 255)
@@ -227,7 +261,10 @@ def extract(frame, polygons, cfg, role, stamp_ns, frame_id=''):
     for i, mask in enumerate(masks.values()):
         color = np.array(((80+i*60) % 255, 180, (30+i*80) % 255), np.uint8)
         overlay[mask > 0] = (overlay[mask > 0]*.65 + color*.35).astype(np.uint8)
-    for geometry in (obs.line, obs.space):
+    for vehicle in obs.vehicles:
+        center = (int(vehicle.x*(w-1)), int(vehicle.y*(h-1)))
+        cv2.circle(segmentation, center, 7, (0, 140, 255) if vehicle.truncated else (0, 255, 255), -1)
+    for geometry in (obs.line, obs.space, obs.roadside):
         if geometry.found:
             bottom = geometry.x*w
             top = bottom - math.cos(geometry.yaw)/math.sin(geometry.yaw)*(h-1)

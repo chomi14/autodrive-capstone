@@ -280,6 +280,67 @@ ros2 launch vehicle_bringup_pkg perpendicular_camera_parking.launch.py \
 
 실제 운용은 위 보정과 모델 준비 이후에만 가능하다. 이 작업에서는 모터를 구동하지 않았다.
 
+## 평행주차 이어서 진행 (미션 2)
+
+`parallel_enabled: true`이면 수직주차 출차 직진(`ESCAPE`) 뒤에 기존 `TURN_RIGHT`
+대신 평행주차로 이어진다. 같은 launch·제어기에서 한 번의 W로 수직 → 평행 → OUT을
+수행한다(규정 4.4.1: 단계 사이 재시작 금지). 기본 YAML은 `false`다.
+
+전제: 기준 차량은 칸의 네 점 위에 고정되므로 **양옆이 모두 차인 빈 칸이 목표**다
+(1·3번 차 → 2번 칸, 2·4번 차 → 3번 칸). 즉 지나가는 첫 번째와 두 번째 기준 차 사이다.
+
+| 상태 | 카메라 | 동작 | 다음 조건 |
+| --- | --- | --- | --- |
+| `PL_TURN` | 전방 | `pl_turn_steering`으로 전진 회전 | 도로변 선이 차와 나란함(`pl_turn_done_yaw_rad`) |
+| `PL_APPROACH` | 전방+후방 | 도로변 선 x를 `pl_line_target_x`로 유지하며 전진 | 후방에서 `pl_entry_vehicle_index`번째 기준 차가 `pl_entry_y`까지 멀어짐(x는 `pl_entry_x`±허용) |
+| `PL_PAUSE` | – | 정지 `pl_pause_s` | 시간 |
+| `PL_ARC_LEFT` | 후방 | 조향 −최대, 후진 | `pl_arc_left_s` |
+| `PL_ARC_RIGHT` | 후방 | 조향 +최대, 후진 | 뒤차 y ≥ `pl_rear_stop_y` 또는 `pl_arc_right_max_s` |
+| `PL_ADJUST` | 전방+후방 | 조향 0, 짧게 전·후진 | 앞차·뒤차 y가 `pl_front_center_y`·`pl_rear_center_y`와 균형(`pl_center_tolerance_y`) |
+| `PL_HOLD` | – | 정지 `pl_hold_s`(5초 이상 강제) | 시간 |
+| `PL_EXIT_RIGHT` → `PL_EXIT_LEFT` | 전방 | ±최대 조향 전진 | 각 시간 |
+| `PL_TO_OUT` → `PL_OUT_OVERRUN` | 전방 | OUT선(`out_line`) 추종 → 통과 후 직진 | `outline_finish_y`, `pl_out_overrun_s` |
+
+차량 값은 **BEV가 아닌 원본 영상**에서 각 차량 마스크의 가장 아래 픽셀(내 차와
+가장 가까운 점)이다. 화면 좌·우 경계에 닿은 차량(`truncated`)은 판단에서 제외한다.
+진행 방향 카메라에서 `pl_safety_x_min~max` 안의 차량이 `pl_front_min_y`/`pl_rear_min_y`를
+넘으면 모든 평행 상태에서 즉시 정지하고, 5초 지속 시 `FAULT_STOP`이다.
+
+### 필요한 클래스
+
+전·후방 YAML의 `parallel_classes`에 실제 모델 클래스 이름을 연결한다.
+
+```yaml
+parallel_classes: {vehicle: vehicle, parallel_roadside_line: parallel_roadside_line}
+parallel_model_path: ''   # 비우면 model_path 하나에서 읽음(합친 모델 권장)
+```
+
+평행 클래스가 별도 모델에 있으면 `parallel_model_path`에 경로를 넣는다. 같은 프레임에
+모델 두 개를 돌리므로 처리 시간이 늘어난다. `PL_TO_OUT`은 전방 `out_line`을 쓴다.
+
+### GUI 티칭
+
+뷰어 오른쪽 위 **평행주차 티칭** 버튼은 지금 화면의 값을 설정칸에 넣는다.
+차를 손으로 해당 위치에 세우고 영상이 STALE이 아닐 때 누른 뒤, Stop 상태에서
+`Apply` → `Save YAML (P)`로 확정한다.
+
+| 버튼 | 차를 세울 위치 | 채워지는 값 |
+| --- | --- | --- |
+| 진입점 저장 | 후진을 시작할 위치(앞 기준 차 옆) | `pl_entry_x`, `pl_entry_y` |
+| 후진 정지 저장 | 두 번째 원호를 멈출 위치 | `pl_rear_stop_y` |
+| 중앙 위치 저장 | 칸 정중앙 | `pl_front_center_y`, `pl_rear_center_y` |
+| 최소 거리 저장 | 기준 차와 더 가까워지면 안 되는 위치 | `pl_front_min_y`, `pl_rear_min_y` |
+| 주행 옆 간격 저장 | 접근 주행 때 원하는 옆 간격 | `pl_line_target_x` |
+
+`parallel_enabled`가 켜져 있으면 원본(oriented) 영상에 위 기준 행이 선으로 표시된다.
+`pl_arc_left_s`, `pl_arc_right_max_s`와 PWM은 실차 주행으로 조정한다.
+
+### 한계
+
+- 접근은 전진만 지원한다. 회전 직후 목표 칸이 이미 차 뒤에 있으면(두 기준 차를 모두
+  지난 경우) 지원하지 않는다. 첫 기준 차만 지났다면 `pl_entry_vehicle_index: 1`.
+- 조향 부호·gain·시간·PWM은 예시값이며 실측이 아니다.
+
 ## 오프라인 검증
 
 모델·ROS 없는 환경에서도 FSM과 합성 영상 geometry 테스트는 실행 가능하다.

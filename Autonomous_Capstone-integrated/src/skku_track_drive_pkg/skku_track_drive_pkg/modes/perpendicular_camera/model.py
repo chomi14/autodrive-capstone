@@ -31,8 +31,11 @@ def model_path(value):
 
 
 class SegmentModel:
-    def __init__(self, cfg):
-        path = model_path(cfg['model_path'])
+    def __init__(self, cfg, path_value=None, classes=None):
+        # cfg is SHARED with the perception node, so live confidence/device
+        # tuning reaches every model; path/classes may select a second model.
+        self.classes = dict(cfg['classes'] if classes is None else classes)
+        path = model_path(cfg['model_path'] if path_value is None else path_value)
         from ultralytics import YOLO
         self.model = YOLO(path, task='segment')
         if self.model.task != 'segment':
@@ -42,15 +45,15 @@ class SegmentModel:
         # fails early if runtime dependencies or metadata are unavailable.
         names = self.model.names
         self.names = dict(enumerate(names)) if isinstance(names, list) else names
-        missing = set(cfg['classes'].values()) - set(self.names.values())
+        missing = set(self.classes.values()) - set(self.names.values())
         if missing:
             raise ValueError(f'Model missing required segment classes {sorted(missing)}; actual={self.names}')
-        self.canonical = {actual: canonical for canonical, actual in cfg['classes'].items()}
+        self.canonical = {actual: canonical for canonical, actual in self.classes.items()}
 
     def predict(self, frame):
         result = self.model.predict(frame, device=self.cfg['model_device'],
                                     conf=self.cfg['confidence'], verbose=False)[0]
-        polygons = {name: [] for name in self.cfg['classes']}
+        polygons = {name: [] for name in self.classes}
         if result.boxes is None or len(result.boxes) == 0:
             return polygons
         if result.masks is None:
@@ -61,4 +64,27 @@ class SegmentModel:
             name = self.canonical.get(self.names[int(class_id)])
             if name is not None:
                 polygons[name].append(poly)
+        return polygons
+
+
+class ParkingModels:
+    """Main parking model plus the optional parallel-parking classes.
+
+    Empty parallel_model_path: the parallel classes come from the main model
+    (one merged model, recommended). Otherwise a second model runs on the
+    SAME frame and its polygons are merged under their canonical names.
+    """
+    def __init__(self, cfg):
+        parallel = cfg.get('parallel_classes') or {}
+        extra = cfg.get('parallel_model_path', '')
+        if extra:
+            self.models = [SegmentModel(cfg), SegmentModel(cfg, extra, parallel)]
+        else:
+            self.models = [SegmentModel(cfg, classes={**cfg['classes'], **parallel})]
+        self.names = [model.names for model in self.models]
+
+    def predict(self, frame):
+        polygons = {}
+        for model in self.models:
+            polygons.update(model.predict(frame))
         return polygons
