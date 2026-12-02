@@ -1,5 +1,6 @@
 """Real ROS launch assembly checks; explicitly skipped when ROS is absent."""
 import copy
+import json
 from pathlib import Path
 
 import pytest
@@ -20,6 +21,9 @@ ROOT = Path(__file__).resolve().parents[3]
 def topology(tmp_path, preview, **options):
     data = copy.deepcopy(load_config(ROOT/'src/vehicle_bringup_pkg/config/perpendicular_camera.yaml'))
     data['control']['calibration_confirmed'] = options.pop('calibrated', True)
+    for key in ('front_model_path', 'rear_model_path'):
+        data['parallel'].pop(key, None)
+    data['parallel'].update(options.pop('parallel_config', {}))
     for role in ('front', 'rear'):
         weight = tmp_path/(role+'.pt')
         weight.touch()  # path checks only; launch nodes are NEVER started
@@ -66,3 +70,39 @@ def test_live_invalid_conditions_fail_before_starting_processes(tmp_path, settin
 def test_replay_preview_does_not_open_cameras(tmp_path):
     _, nodes = topology(tmp_path, True, source='replay')
     assert not any(node.node_executable == 'camera_publisher_node' for node in nodes)
+
+
+def test_parallel_models_resolve_by_camera_and_share_device_override(tmp_path):
+    front, rear, shared = [tmp_path / f'parallel_{name}.pt' for name in ('front', 'rear', 'shared')]
+    for checkpoint in (front, rear, shared):
+        checkpoint.touch()
+    context, nodes = topology(tmp_path, True, parallel_model=str(shared), parallel_front_model=str(front),
+                              parallel_config={'rear_model_path': str(rear)}, device='cpu')
+    perceptions = [evaluate_parameters(context, n._Node__parameters)[0] for n in nodes
+                   if n.node_executable == 'camera_parking_perception_node']
+    assert {p['camera_role']: p['parallel_model_override'] for p in perceptions} == {
+        'front': str(front), 'rear': str(shared)}
+    assert {p['model_device_override'] for p in perceptions} == {'cpu'}
+    controller = next(n for n in nodes if n.node_executable == 'camera_parking_controller_node')
+    settings = json.loads(evaluate_parameters(context, controller._Node__parameters)[0]['session_overrides_json'])
+    assert settings['parallel'] == {'front_model_path': str(front), 'rear_model_path': str(shared)}
+    assert settings['front']['model_device'] == settings['rear']['model_device'] == 'cpu'
+
+
+def test_parallel_only_one_configured_checkpoint_is_rejected(tmp_path):
+    front = tmp_path / 'parallel_front.pt'
+    front.touch()
+    with pytest.raises(ValueError, match='both cameras'):
+        topology(tmp_path, True, parallel_front_model=str(front))
+
+
+def test_parallel_models_use_separate_yaml_paths(tmp_path):
+    checkpoints = {f'{role}_model_path': str(tmp_path / f'parallel_{role}.pt') for role in ('front', 'rear')}
+    for name in checkpoints.values():
+        Path(name).touch()
+    context, nodes = topology(tmp_path, True, parallel_config=checkpoints)
+    for n in nodes:
+        if n.node_executable != 'camera_parking_perception_node':
+            continue
+        parameters = evaluate_parameters(context, n._Node__parameters)[0]
+        assert parameters['parallel_model_override'] == checkpoints[f'{parameters["camera_role"]}_model_path']

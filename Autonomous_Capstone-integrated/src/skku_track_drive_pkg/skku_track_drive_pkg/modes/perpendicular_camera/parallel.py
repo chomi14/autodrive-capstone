@@ -148,11 +148,14 @@ def extract_parallel(frame, polygons, cfg, p, role, stamp_ns, frame_id=''):
     matrix = bev_matrix(cfg, w, h)
     projected = {name: [] for name in PARALLEL_CLASSES}
     vehicles = []
+    vehicle_found = False
     for name in PARALLEL_CLASSES:
         for raw in polygons.get(name, []):
             poly = np.float32(raw)
             if poly.ndim != 2 or poly.shape[1] != 2 or len(poly) < 3 or not np.isfinite(poly).all():
                 continue
+            if name == VEHICLE:
+                vehicle_found = True
             points = cv2.perspectiveTransform(poly.reshape(-1, 1, 2), matrix).reshape(-1, 2)
             visible = _clip(points, w, h)
             if len(visible) >= 3 and cv2.contourArea(visible) >= max(4, w*h*.00002):
@@ -197,7 +200,7 @@ def extract_parallel(frame, polygons, cfg, p, role, stamp_ns, frame_id=''):
         if road is not None:
             bays, route_target = _bays(projected, road, axis, normal, width, ref, vehicles,
                                        role, h, p.parallel_slot_length_ratio*h)
-    view = ParallelView(roadside, depth, yaw, bays, route_target, far_gap, far_yaw)
+    view = ParallelView(roadside, depth, yaw, bays, route_target, far_gap, far_yaw, vehicle_found)
     obs = Observation(stamp_ns, role, frame_id, model='parallel', parallel=view)
     bev = mask_overlay(cv2.warpPerspective(frame, matrix, (w, h)), projected)
     return obs, mask_overlay(frame, polygons), bev

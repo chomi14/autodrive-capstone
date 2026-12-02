@@ -11,7 +11,8 @@ from cv_bridge import CvBridge
 from sensor_msgs.msg import Image
 from std_msgs.msg import String
 
-from .configuration import MODEL_TOPIC, VISION_FIELDS, FRONT_VISION_FIELDS, REAR_VISION_FIELDS, TUNING_TOPIC, load_config
+from .configuration import (MODEL_TOPIC, VISION_FIELDS, FRONT_VISION_FIELDS, REAR_VISION_FIELDS, TUNING_TOPIC,
+                            load_config, parallel_model_paths)
 from .core import ControlConfig
 from .model import SegmentModel
 from .observations import Observation
@@ -25,6 +26,7 @@ class ParkingPerceptionNode(Node):
         self.declare_parameter('config_file', '')
         self.declare_parameter('camera_role', 'front')
         self.declare_parameter('model_override', '')
+        self.declare_parameter('model_device_override', '')
         self.declare_parameter('parallel_model_override', '')
         data = load_config(self.get_parameter('config_file').value)
         self.role = self.get_parameter('camera_role').value
@@ -33,20 +35,24 @@ class ParkingPerceptionNode(Node):
         self.cfg = dict(data[self.role])
         if self.get_parameter('model_override').value:
             self.cfg['model_path'] = self.get_parameter('model_override').value
+        if self.get_parameter('model_device_override').value:
+            self.cfg['model_device'] = self.get_parameter('model_device_override').value
         self.timeout = data['control'].get('observation_timeout_s', .5)
         self.tuning_revision = 0
         self.model_mode = 'perpendicular'
+        dummy = orient_image(np.zeros((self.cfg['height'], self.cfg['width'], 3), np.uint8),
+                             self.cfg['rotate_deg'], self.cfg['flip_horizontal'])
         self.model = SegmentModel(self.cfg)
+        self.model.predict(dummy)
         self.parallel_control = ControlConfig(**data['control'])
         self.parallel_bev = data['parallel'].get(self.role, {})
         self.parallel_cfg = dict(self.cfg, **self.parallel_bev)
-        parallel_path = self.get_parameter('parallel_model_override').value or data['parallel']['model_path']
+        parallel_path = self.get_parameter('parallel_model_override').value or parallel_model_paths(data)[self.role]
         self.parallel_model = None
         if parallel_path:
             self.parallel_cfg.update(model_path=parallel_path, classes={name: name for name in PARALLEL_CLASSES})
             self.parallel_model = SegmentModel(self.parallel_cfg)
-            dummy = np.zeros((self.cfg['height'], self.cfg['width'], 3), np.uint8)
-            self.parallel_model.predict(orient_image(dummy, self.cfg['rotate_deg'], self.cfg['flip_horizontal']))
+            self.parallel_model.predict(dummy)
         self.bridge = CvBridge()
         self.last_stamp = 0
         self.last_clock_ns = self.get_clock().now().nanoseconds

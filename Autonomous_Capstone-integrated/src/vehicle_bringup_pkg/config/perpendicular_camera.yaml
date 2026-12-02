@@ -33,6 +33,11 @@ control:
   exit_turn_s: 10.0
   exit_straight_s: 20.0
   parallel_target_x: 0.35
+  parallel_turn_clear_frames: 15
+  parallel_turn_align_yaw_rad: 0.20
+  parallel_forward_right_s: 6.0
+  parallel_reverse_left_s: 3.0
+  parallel_reverse_straight_s: 3.0
   search_timeout_s: 60.0
   maneuver_timeout_s: 25.0
 
@@ -91,7 +96,13 @@ rear:
   min_longitudinal_span_ratio: 0.0234375
 
 parallel:
-  model_path: ''  # Supply a shared parallel checkpoint here or use parallel_model:= at launch.
-  # Optional front/rear persp_src and persp_dst arrays override BEV only for parallel parking.
+  model_path: ''
+  front_model_path: package://skku_track_drive_pkg/models/parking/parallel_front.pt
+  rear_model_path: package://skku_track_drive_pkg/models/parking/parallel_rear.pt
+  rear:
+    # Starting calibration from the 11/25 rear captures. The wider ground view
+    # keeps the bay and its divider in frame on the right during the approach.
+    persp_src: [0.0, 1.0, 1.0, 1.0, 0.6124, 0.0, 0.3876, 0.0]
+    persp_dst: [0.40, 1.0, 0.60, 1.0, 0.60, 0.50, 0.40, 0.50]
 
 save_path: ~/.config/autodrive/perpendicular_camera.yaml

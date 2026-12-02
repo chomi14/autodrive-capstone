@@ -42,6 +42,7 @@ class ParallelView:
     route_target: int = 0
     far_gap: float | None = None
     far_yaw_error: float | None = None
+    vehicle_found: bool = False
 
     def __post_init__(self):
         if not isinstance(self.roadside, Line) or any(not isinstance(bay, ParallelBay) for bay in self.bays):
@@ -53,6 +54,8 @@ class ParallelView:
             raise ValueError('Invalid parallel pose')
         if (self.far_gap is None) != (self.far_yaw_error is None):
             raise ValueError('Far line distance and heading must be reported together')
+        if type(self.vehicle_found) is not bool:
+            raise ValueError('Parallel vehicle detection flag must be a boolean')
 
 
 @dataclass(frozen=True)

@@ -127,7 +127,9 @@ cp src/vehicle_bringup_pkg/config/perpendicular_camera.yaml ~/.config/autodrive/
 물리적으로 회전해 장착한 카메라만 preview에서 확인하여 `rotate_deg`를 조정한다.
 이미 방향이 보정된 영상 토픽이나 학습 이미지는 다시 회전하지 않는다.
 전·후방 장치는 가능한 `/dev/v4l/by-id/...`로 지정한다.
-`model_device: cpu`도 가능하지만 추론 시간이 `observation_timeout_s`를 넘으면 정지한다.
+`device:=cpu`를 launch 인자로 주면 두 카메라에 CPU를 적용할 수 있다.
+YAML에서 카메라별로 `model_device: cpu`를 설정할 수도 있다.
+추론 시간이 `observation_timeout_s`를 넘으면 정지한다.
 지연 예산은 실제 처리 시간을 측정해 설정한다.
 
 ```bash
@@ -155,39 +157,44 @@ ros2 launch vehicle_bringup_pkg perpendicular_camera_preview.launch.py \
 
 ## 수직주차에서 평행주차까지 이어서 실행
 
-전·후방 11월 25일 데이터로 학습한 공용 평행주차 세그멘테이션 가중치를
-`parallel_model:=/absolute/path/parallel_parking.pt`로 지정한다. 또는 같은 YAML의
-`parallel.model_path`에 경로를 저장한다. 경로가 비어 있으면 기존 수직주차와
-시간제 출차로 동작한다. 두 카메라 노드는 시작할 때 새 모델을 준비하며
+기본 평행주차 세그멘테이션 가중치는 `parallel_front.pt`와 `parallel_rear.pt`다.
+사용자 YAML의 `parallel.front_model_path`와 `parallel.rear_model_path`에 각각
+경로를 지정하거나 launch 인자 `parallel_front_model`과 `parallel_rear_model`을 사용한다.
+공용 모델은 `parallel_model` launch 인자 또는 YAML의 `parallel.model_path`로 지정한다.
+두 카메라 모두 경로가 비어 있으면 기존 수직주차와 시간제 출차로 동작한다.
+두 카메라 노드는 시작할 때 새 모델을 준비하며
 출차 첫 직진이 끝나면 이를 사용한다. 분류 ID는 모델의 이름으로 찾아 사용한다.
 필수 클래스는 `parallel_roadside_line`, `parallel_divider`, `parallel_row_start`,
 `parallel_row_end`, `parallel_far_line`, `parallel_parking_space`, `vehicle`이다.
 
 ```bash
 ros2 launch vehicle_bringup_pkg perpendicular_camera_preview.launch.py \
-  config_file:=$HOME/.config/autodrive/perpendicular_camera.yaml \
-  front_camera_device:=/dev/video0 rear_camera_device:=/dev/video4 \
-  parallel_model:=/absolute/path/parallel_parking.pt
+  config_file:=$HOME/.config/autodrive/perpendicular_camera.yaml
 ```
 
 출차 우조향 중 통로 쪽 긴 선이 BEV에서 조향에 쓸 수 있게 잡히면 같은 제어
 주기에 선 추종으로 넘어간다. `exit_turn_s`는 최대 우조향 시간이다.
 `parallel_target_x` 기본값 0.35는 **전방 BEV 하단에서 본 긴 선의 목표 x**다.
-통로선 미검출이면 선을 찾으며 직진하고, 목표 칸과 후진 기준이 없으면 기존
+통로선 미검출이면 선을 찾으며 직진하고, 우회전 조건을 충족하지 못하면 기존
 출차 직진 시간(`exit_straight_s`)이 끝나는 때 정지한다.
 
-`parallel_row_start`와 `parallel_row_end`에서 칸 사이의 `parallel_divider`를 세고,
-`vehicle` 접점으로 점유를 판단한다. `parallel_parking_space`는 통로선이
-정의한 줄 안에서만 목표 칸 후보로 사용한다. 뒤쪽에서 목표 칸의 접근측
-경계를 잡고 후방 BEV의 후진 시작 y에 도달하면 전후진 전환 대기를 적용한다.
+통로선을 추종하는 동안 전방 BEV에서 통로선과 차체의 각도 차가
+`parallel_turn_align_yaw_rad`(기본 0.20rad) 이하이고, 전방 영상 전체에서
+`vehicle`이 `parallel_turn_clear_frames`(기본 15프레임) 연속 미검출되면 최대 우조향으로 전진한다.
+조건을 벗어나면 카운터를 초기화한다. 프레임은 촬영 시각으로 한 번씩 센다.
+전진 PWM은 통로선 추종 때와 같다. 우조향으로 `parallel_forward_right_s`
+(기본 6초) 전진한 뒤 기존 전후진 전환 대기를 적용한다. 이후 최대 좌조향으로
+`parallel_reverse_left_s`(기본 3초), 직진 조향으로
+`parallel_reverse_straight_s`(기본 3초)씩 후진한다.
 
-GUI의 **평행주차** 탭에서 전·후방 BEV, PWM, 통로선 목표 x, 후진 시작 y,
-진입 각도, 안쪽 선 추종 기준과 종료 깊이, 조향 게인을 조절한다.
+GUI의 **평행주차** 탭에서 전·후방 BEV, PWM, 통로선 목표 x, 우회전 전
+차량 미검출 프레임 수와 평행 허용 각도, 기동 시간, 종료 깊이 및 각도, 조향 게인을 조절한다.
 `far_gap`은 후방 차량 기준점에서 `parallel_far_line`까지 남은 거리를
 주차 줄 폭으로 나눈 값이다. 1은 통로 쪽 선, 0은 안쪽 선에 해당한다.
-좌조향 후진으로 각도를 만들고 필요하면 직진 후진으로 깊이를 늘린다.
-`far_gap <= parallel_far_track_gap`(기본 0.80)이면 안쪽 선 각도와 거리로
-후진 조향한다. 목표 깊이(기본 0.55)와 정렬 각도를 만족하면 정지한다.
+고정 직진 후진이 끝나면 후방에서 얻은 각도와 깊이로 조향한다. 안쪽 선이
+있으면 우선 사용하고, 통로 쪽 선만 보이면 그 선으로 계산한다. 새 영상에서
+두 선 모두 조향에 쓸 수 없으면 직전 후진 조향과 PWM을 유지한다.
+목표 깊이(기본 0.55)와 정렬 각도를 만족하면 정지한다.
 이 값들과 BEV는 preview에서 차량과 주차 줄에 맞춰 보정한다.
 
 외부 영상 토픽을 쓰려면 preview에서 `source:=topics`를 사용한다.

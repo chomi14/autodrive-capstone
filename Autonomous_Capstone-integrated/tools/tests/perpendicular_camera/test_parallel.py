@@ -15,8 +15,10 @@ def vertical(x):
 
 
 class Run:
-    def __init__(self):
-        self.core = CameraParkingCore(ControlConfig(escape_s=.3, direction_pause_s=.2, exit_turn_s=1.0),
+    def __init__(self, config=None):
+        self.core = CameraParkingCore(config or ControlConfig(escape_s=.3, direction_pause_s=.2, exit_turn_s=1.0,
+                                                             parallel_forward_right_s=.3, parallel_reverse_left_s=.3,
+                                                             parallel_reverse_straight_s=.3),
                                       require_calibration=False, parallel_enabled=True)
         self.now = 1_000_000_000
         self.core.enter('ESCAPE', self.now, 'parked')
@@ -40,6 +42,15 @@ class Run:
         command = self.tick(previous_model=True)
         assert (command.steering, command.left_speed) == (7, 110)
         assert self.core.state == 'TURN_RIGHT' and self.core.model == 'parallel'
+
+    def start_parallel_forward_right(self):
+        self.start_turn()
+        front = ParallelView(roadside=vertical(.35))
+        for _ in range(self.core.p.parallel_turn_clear_frames - 1):
+            assert self.tick(front).steering == 0
+        command = self.tick(front)
+        assert (self.core.state, command.steering, command.left_speed) == ('PARALLEL_FORWARD_RIGHT', 7, 70)
+        return front
 
 
 def test_acquired_roadside_exits_right_turn_in_same_tick_and_steers_for_x035():
@@ -67,28 +78,86 @@ def test_turn_limit_ends_right_steer_even_with_no_roadside():
     assert run.core.reason == 'PARALLEL_ROADSIDE_MISSING'
 
 
-def test_parallel_hands_off_from_left_and_straight_reverse_to_far_line_control():
+def test_parallel_turn_uses_fifteen_distinct_aligned_front_frames_without_vehicle():
     run = Run()
     run.start_turn()
-    front = ParallelView(roadside=vertical(.35), route_target=3)
+    for _ in range(5):
+        assert run.tick(ParallelView()).steering == 7
+        assert run.core.state == 'TURN_RIGHT'
+        assert run.core.parallel_turn_count == 0
+    unaligned = ParallelView(roadside=Line(True, .48, 1.0, 1.3))
+    rear = ParallelView(bays=(ParallelBay(2, .84, target_mask=True),))
+    for _ in range(16):
+        assert run.tick(unaligned, rear).left_speed == 70
+        assert run.core.state == 'PARALLEL_APPROACH'
+        assert run.core.parallel_turn_count == 0
+    front = ParallelView(roadside=vertical(.35))
+    for _ in range(14):
+        assert run.tick(front).steering == 0
+    stamp = run.now - 1
+    same_frame = Observation(stamp, 'front', model='parallel', parallel=front)
+    run.core.observe_front(same_frame, run.now)
+    assert run.core.step(.05, run.now+50_000_000, True, front=same_frame).steering == 0
+    assert run.core.parallel_turn_count == 14
+
+    # A vehicle seen between timer ticks must also break the streak.
+    vehicle = Observation(stamp+60_000_000, 'front', model='parallel',
+                          parallel=replace(front, vehicle_found=True))
+    run.core.observe_front(vehicle, vehicle.stamp_ns+1)
+    assert run.core.parallel_turn_count == 0
+    for _ in range(14):
+        assert run.tick(front).steering == 0
+    assert run.core.state == 'PARALLEL_APPROACH'
+    command = run.tick(front, stale=('rear',))
+    assert (run.core.state, command.steering, command.left_speed) == ('PARALLEL_FORWARD_RIGHT', 7, 70)
+
+
+def test_parallel_turn_streak_resets_on_misalignment_or_stale_front():
+    run = Run()
+    run.start_turn()
+    front = ParallelView(roadside=vertical(.35))
+    for _ in range(4):
+        run.tick(front)
+    assert run.core.parallel_turn_count == 4
+    run.tick(ParallelView(roadside=Line(True, .35, 1.0, 1.3)))
+    assert run.core.parallel_turn_count == 0
+    run.tick(front)
+    assert run.core.parallel_turn_count == 1
+    assert run.tick(front, stale=('front',)).left_speed == 0
+    assert run.core.parallel_turn_count == 0
+    run.tick(front)
+    assert run.core.parallel_turn_count == 1
+
+
+def test_parallel_hands_off_from_left_and_straight_reverse_to_far_line_control():
+    run = Run()
+    run.start_parallel_forward_right()
     rear = ParallelView(roadside=vertical(.65), depth=-.25, yaw_error=0.0,
                         bays=(ParallelBay(3, .84),))
-    assert run.tick(front, rear, stale=('rear',)).left_speed == 70
-    assert run.core.parallel_target == 3
-    wrong_bay = replace(rear, bays=(ParallelBay(2, .84, target_mask=True),))
-    assert run.tick(ParallelView(roadside=vertical(.35)), wrong_bay).left_speed == 70
-    assert run.tick(front, rear).left_speed == 0
+    # Fresh imagery without a parking mask does not cancel the timed turn.
+    for _ in range(2):
+        command = run.tick(ParallelView())
+        assert (command.steering, command.left_speed) == (7, 70)
+    assert run.tick(ParallelView()).left_speed == 0
     assert run.core.state == 'PARALLEL_PAUSE'
     assert run.tick(rear=rear).left_speed == 0
-    command = run.tick(rear=rear)
+    command = run.tick(rear=ParallelView())
     assert run.core.state == 'PARALLEL_REVERSE_LEFT'
     assert (command.steering, command.left_speed) == (-7, -60)
-    command = run.tick(rear=replace(rear, depth=.12, yaw_error=-.45, far_gap=.88, far_yaw_error=-.45))
+    # A detected line cannot skip the configured fixed reverse.
+    close_far = replace(rear, far_gap=.74, far_yaw_error=-.45)
+    assert run.tick(rear=close_far) == command
+    assert run.tick(rear=ParallelView()) == command
+    command = run.tick(rear=ParallelView())
     assert run.core.state == 'PARALLEL_REVERSE_STRAIGHT'
     assert (command.steering, command.left_speed) == (0, -60)
-    assert run.tick(rear=replace(rear, depth=.26, yaw_error=-.45)).steering == 0
-    command = run.tick(rear=replace(rear, depth=.26, yaw_error=-.45, far_gap=.74, far_yaw_error=-.45))
+    for _ in range(2):
+        assert run.tick(rear=close_far) == command
+        assert run.core.state == 'PARALLEL_REVERSE_STRAIGHT'
+    assert run.tick(rear=ParallelView()) == command
     assert run.core.state == 'PARALLEL_FAR_ALIGN'
+    assert run.core.reason == 'PARALLEL_REVERSE_COMMAND_HELD'
+    command = run.tick(rear=close_far)
     assert command.left_speed == -60 and command.steering > 0
     assert run.tick(rear=ParallelView()) == command
     assert run.core.reason == 'PARALLEL_REVERSE_COMMAND_HELD'
@@ -110,7 +179,14 @@ def test_model_handoff_and_reverse_refuse_stale_frames():
     assert run.tick(line).left_speed == 70
     rear = ParallelView(roadside=vertical(.65), depth=-.15, yaw_error=0.0,
                         bays=(ParallelBay(0, .84, target_mask=True),))
-    assert run.tick(line, rear).left_speed == 0
+    for _ in range(run.core.p.parallel_turn_clear_frames-1):
+        assert run.tick(line).left_speed == 70
+    assert run.core.state == 'PARALLEL_FORWARD_RIGHT'
+    assert run.tick(line, rear, stale=('front',)).left_speed == 0
+    assert run.core.elapsed == 0
+    for _ in range(3):
+        assert run.tick(line).left_speed == 70
+    assert run.tick(line).left_speed == 0
     assert run.core.state == 'PARALLEL_PAUSE'
     assert run.tick(rear=rear, stale=('rear',)).left_speed == 0
     assert run.tick(rear=rear).left_speed == 0
@@ -119,17 +195,50 @@ def test_model_handoff_and_reverse_refuse_stale_frames():
     assert run.core.reason == 'PARALLEL_FAR_LINE_REACHED'
 
 
+def test_parallel_default_maneuver_times_and_rear_control_handoff():
+    run = Run(ControlConfig(escape_s=.3, exit_turn_s=1.0))
+    line = run.start_parallel_forward_right()
+    for _ in range(59):
+        command = run.tick(line)
+        assert (command.steering, command.left_speed) == (7, 70)
+    assert run.tick(line).left_speed == 0
+    assert run.core.state == 'PARALLEL_PAUSE'
+    for _ in range(6):
+        assert run.tick(rear=ParallelView()).left_speed == 0
+    command = run.tick(rear=ParallelView())
+    assert (command.steering, command.left_speed) == (-7, -60)
+    for _ in range(29):
+        assert run.tick(rear=ParallelView()) == command
+    command = run.tick(rear=ParallelView())
+    assert run.core.state == 'PARALLEL_REVERSE_STRAIGHT'
+    assert (command.steering, command.left_speed) == (0, -60)
+    far = ParallelView(far_gap=.85, far_yaw_error=-.45)
+    for _ in range(29):
+        assert run.tick(rear=far) == command
+    command = run.tick(rear=far)
+    assert (run.core.state, command.left_speed) == ('PARALLEL_FAR_ALIGN', -60)
+    assert command.steering > 0
+
+
 def rect(x0, y0, x1, y1):
     return np.float32([(x0, y0), (x1, y0), (x1, y1), (x0, y1)])
 
 
-def geometry(polygons, role='rear'):
+def geometry(polygons, role='rear', cfg=None):
     corners = [0., 1., 1., 1., 1., 0., 0., 0.]
-    cfg = {'persp_src': corners, 'persp_dst': corners, 'min_longitudinal_span_ratio': .05}
+    cfg = cfg or {'persp_src': corners, 'persp_dst': corners, 'min_longitudinal_span_ratio': .05}
     frame = np.zeros((480, 640, 3), np.uint8)
     obs, _, _ = extract_parallel(frame, polygons, cfg, ControlConfig(), role, 1)
     assert Observation.from_json(obs.to_json()) == obs
     return obs.parallel
+
+
+def test_vehicle_visibility_uses_raw_frame_even_when_bev_clips_the_vehicle():
+    cfg = {'persp_src': [.4, 1., .6, 1., .6, 0., .4, 0.],
+           'persp_dst': [0., 1., 1., 1., 1., 0., 0., 0.],
+           'min_longitudinal_span_ratio': .05}
+    assert geometry({'vehicle': [rect(5, 30, 40, 90)]}, role='front', cfg=cfg).vehicle_found
+    assert not geometry({}, role='front', cfg=cfg).vehicle_found
 
 
 @pytest.mark.parametrize('occupied_y, expected', [(180, 2), (350, 3)])

@@ -239,11 +239,6 @@ class CameraParkingViewer(Node):
                                     .4, (180, 220, 120), 1)
                         limits = []
                     elif parallel:
-                        control = cfg['control']
-                        target = control['parallel_rear_reference_y'] + control['parallel_entry_y'] - 1
-                        if 0 <= target <= 1:
-                            row = round(target*(nh-1))
-                            cv2.line(frame, (0, row), (nw-1, row), (180, 220, 120), 1)
                         limits = []
                     elif role == 'front':
                         left, right = (round(cfg['front'][key] * (nw-1))
@@ -309,6 +304,9 @@ class CameraParkingViewer(Node):
             gap_text = f'{gap:.3f}' if gap is not None else '미검출'
             lines[1] = (f"평행주차 모델   통로선 x {actual}   목표 칸 {s.get('parallel_target') or '미확정'}"
                         f"   후방 깊이 {depth_text}   안쪽 선까지 {gap_text}   오차 {s.get('errors', {})}")
+            if s.get('state') == 'PARALLEL_APPROACH':
+                goal = self.snapshot['config']['control']['parallel_turn_clear_frames'] if self.snapshot else '—'
+                lines[1] += f"   전방 차량 미검출 {s.get('parallel_turn_count', 0)}/{goal}프레임"
         if s.get('transition'):
             lines.append(s['transition'])
         if self.snapshot:

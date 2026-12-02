@@ -13,9 +13,9 @@ from interfaces_pkg.msg import MotionCommand
 
 from skku_track_drive_pkg.command_lease import CommandLease
 from skku_track_drive_pkg.controller_liveness import ControllerLiveness, run_controller
-from .configuration import (CAPTURE_FIELDS, MODEL_TOPIC, PARALLEL_BEV_FIELDS, VISION_FIELDS,
+from .configuration import (CAPTURE_FIELDS, MODEL_TOPIC, PARALLEL_BEV_FIELDS, PARALLEL_MODEL_FIELDS, VISION_FIELDS,
                             FRONT_VISION_FIELDS, REAR_VISION_FIELDS, TUNING_TOPIC,
-                            load_config, save_config_atomic, validate_config)
+                            load_config, parallel_model_paths, save_config_atomic, validate_config)
 from .core import CameraParkingCore, ControlConfig
 from .observations import Observation
 
@@ -32,11 +32,14 @@ class CameraParkingController(Node):
         if not isinstance(overrides, dict):
             raise ValueError('Invalid session overrides')
         for role, values in overrides.items():
-            allowed = {'model_path'} if role == 'parallel' else {'model_path', 'device'}
+            allowed = set(PARALLEL_MODEL_FIELDS) if role == 'parallel' else {'model_path', 'device', 'model_device'}
             if role not in ('front', 'rear', 'parallel') or not isinstance(values, dict) or set(values)-allowed:
                 raise ValueError('Invalid parking model or camera session override')
             self.data[role].update(values)
         validate_config(self.data)
+        paths = parallel_model_paths(self.data)
+        if any(paths.values()) and not all(paths.values()):
+            raise ValueError('Configure parallel segmentation checkpoints for both cameras')
         self.active_capture = {
             role: {key: self.data[role][key] for key in CAPTURE_FIELDS} for role in ('front', 'rear')
         }
@@ -47,7 +50,7 @@ class CameraParkingController(Node):
             self.declare_parameter(item.name, getattr(defaults, item.name))
         settings = {item.name: self.get_parameter(item.name).value for item in fields(defaults)}
         self.core = CameraParkingCore(ControlConfig(**settings), require_calibration=not self.preview,
-                                      parallel_enabled=bool(self.data['parallel']['model_path']),
+                                      parallel_enabled=all(paths.values()),
                                       on_transition=self.get_logger().info)
         topic = self.get_parameter('cmd_topic').value
         if self.preview and not topic.startswith(('/dry_run/', '/sensors_only/')):
@@ -234,6 +237,7 @@ class CameraParkingController(Node):
             'calibration_confirmed': self.core.p.calibration_confirmed,
             'active_elapsed_s': self.core.elapsed, 'loss_watchdog_s': self.core.loss_elapsed,
             'missing_count': self.core.missing_count,
+            'parallel_turn_count': self.core.parallel_turn_count,
             'errors': self.core.errors, 'steering': command.steering, 'pwm': command.left_speed,
             'observations': {role: None if obs is None else {
                 'stamp_ns': obs.stamp_ns, 'frame_id': obs.frame_id, 'valid': obs.valid,

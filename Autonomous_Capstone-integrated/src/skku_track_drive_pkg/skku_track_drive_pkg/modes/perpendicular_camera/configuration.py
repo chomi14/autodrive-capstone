@@ -14,6 +14,7 @@ CAPTURE_FIELDS = ('device', 'width', 'height', 'fps')
 TUNING_TOPIC = '/parking_camera/tuning'
 MODEL_TOPIC = '/parking_camera/model'
 PARALLEL_BEV_FIELDS = ('persp_src', 'persp_dst')
+PARALLEL_MODEL_FIELDS = ('model_path', 'front_model_path', 'rear_model_path')
 VISION_FIELDS = ('rotate_deg', 'flip_horizontal', 'confidence', 'persp_src', 'persp_dst',
                  'min_area_ratio', 'morph_kernel', 'min_longitudinal_span_ratio')
 FRONT_LIMIT_DEFAULTS = {
@@ -25,7 +26,9 @@ REAR_VISION_FIELDS = ('roi_band_ratio', 'parking_width_ratio', 'pair_min_separat
                       'pair_max_angle_rad')
 LEGACY_CONTROL_FIELDS = ('confirm_frames', 'align_confirm_frames', 'align_yaw_min_rad',
                          'align_yaw_error_max_rad', 'outline_finish_y',
-                         'final_straight_s', 'exit_position_gain', 'exit_angle_gain')
+                         'final_straight_s', 'exit_position_gain', 'exit_angle_gain',
+                         'parallel_insert_yaw_rad', 'parallel_approach_tolerance', 'parallel_far_track_gap',
+                         'parallel_entry_y', 'parallel_entry_tolerance')
 
 
 def _finite(values):
@@ -42,8 +45,14 @@ def load_config(path):
     for item in fields(ControlConfig):
         data['control'].setdefault(item.name, item.default)
     data['rear'].setdefault('roi_band_ratio', 0.0)
-    data.setdefault('parallel', {'model_path': ''})
+    data.setdefault('parallel', {}).setdefault('model_path', '')
     return data
+
+
+def parallel_model_paths(data):
+    parallel = data['parallel']
+    return {role: parallel.get(f'{role}_model_path') or parallel.get('model_path', '')
+            for role in ('front', 'rear')}
 
 
 def _validate_perspective(view, role):
@@ -120,10 +129,10 @@ def validate_config(data):
         raise ValueError('Invalid front limit ROI, white level, span or stop row')
     if data['front']['image_topic'] == data['rear']['image_topic']:
         raise ValueError('Front/rear image topics must differ')
-    parallel = data.get('parallel', {'model_path': ''})
-    if (not isinstance(parallel, dict) or set(parallel) - {'model_path', 'front', 'rear'}
-            or not isinstance(parallel.get('model_path'), str)):
-        raise ValueError('parallel requires model_path and permits camera BEV overrides')
+    parallel = data.get('parallel', {})
+    if (not isinstance(parallel, dict) or set(parallel) - {'front', 'rear', *PARALLEL_MODEL_FIELDS}
+            or any(not isinstance(parallel.get(key, ''), str) for key in PARALLEL_MODEL_FIELDS)):
+        raise ValueError('parallel supports shared or per-camera model paths and camera BEV overrides')
     for role in ('front', 'rear'):
         override = parallel.get(role, {})
         if not isinstance(override, dict) or set(override) - set(PARALLEL_BEV_FIELDS):

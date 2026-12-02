@@ -85,6 +85,11 @@ ros2 launch vehicle_bringup_pkg perpendicular_parking.launch.py
 ros2 launch vehicle_bringup_pkg parallel_parking.launch.py
 ```
 
+학습 종료 직후에는 `bash tools/with_cuda.sh`로 ROS와 같은 시스템 Python에서
+CUDA 연산과 torchvision NMS를 확인할 수 있다. `bash tools/with_cuda.sh ros2 launch ...`로
+실행하면 CUDA 확인 후 해당 프로세스가 끝날 때까지 시스템 절전과 덮개를 닫을 때의
+절전을 막는다. 학습 명령도 같은 방식으로 실행할 수 있다.
+
 보정·실험·과거 코드의 위치와 기존 명령 호환 범위는 [개발 코드 안내](development/README.md)를 참고한다.
 트랙의 선택적 녹화·분석·캡처와 관련된 기존 파일도 유지했다.
 

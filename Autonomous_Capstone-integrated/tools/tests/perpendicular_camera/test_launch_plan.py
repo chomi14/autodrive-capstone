@@ -13,7 +13,8 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
-from skku_track_drive_pkg.modes.perpendicular_camera.configuration import MODEL_TOPIC, TUNING_TOPIC, load_config
+from skku_track_drive_pkg.modes.perpendicular_camera.configuration import (MODEL_TOPIC, TUNING_TOPIC,
+                                                                         load_config, parallel_model_paths)
 from skku_track_drive_pkg.modes.perpendicular_camera.core import ControlConfig
 from skku_track_drive_pkg.modes.perpendicular_camera.model import model_path
 
@@ -27,24 +28,28 @@ class Action:
 
 
 class FakeLaunchConfiguration:
-    def __init__(self, name):
+    def __init__(self, name, default=None):
         self.name = name
+        self.default = default
 
     def perform(self, context):
-        return context[self.name]
+        return context.get(self.name, self.default)
 
 
 def plan(tmp_path, preview=True, **options):
     definitions = [node for node in ast.parse(FILE.read_text()).body
                    if isinstance(node, ast.FunctionDef) and node.name in ('_bool', 'assemble')]
     ns = dict(Path=Path, os=os, json=json, LaunchConfiguration=FakeLaunchConfiguration,
-              load_config=load_config, MODEL_TOPIC=MODEL_TOPIC, TUNING_TOPIC=TUNING_TOPIC,
+              load_config=load_config, parallel_model_paths=parallel_model_paths,
+              MODEL_TOPIC=MODEL_TOPIC, TUNING_TOPIC=TUNING_TOPIC,
               ControlConfig=ControlConfig, model_path=model_path,
               Node=Action, EmitEvent=Action, Shutdown=Action, RegisterEventHandler=Action, OnProcessExit=Action,
               vehicle_remappings=lambda prefix: [('vehicle/drive_key', prefix+'/vehicle/drive_key')],
               vehicle_io_nodes=lambda: [Action(executable='serial_sender_node_v2'), Action(executable='drive_arm_node')])
     exec(compile(ast.Module(body=definitions, type_ignores=[]), str(FILE), 'exec'), ns)
     data = copy.deepcopy(load_config(ROOT/'src/vehicle_bringup_pkg/config/perpendicular_camera.yaml'))
+    for key in ('front_model_path', 'rear_model_path'):
+        data['parallel'].pop(key, None)
     data['control']['calibration_confirmed'] = options.pop('calibrated', True)
     for role in ('front', 'rear'):
         weights = tmp_path/(role+'.pt')
@@ -110,7 +115,8 @@ def test_parallel_checkpoint_reaches_both_perception_nodes_and_controller(tmp_pa
     assert len(perceptions) == 2
     assert all(n['parameters'][0]['parallel_model_override'] == str(checkpoint) for n in perceptions)
     controller = next(n for n in nodes if n['executable'] == 'camera_parking_controller_node')
-    assert json.loads(controller['parameters'][0]['session_overrides_json'])['parallel']['model_path'] == str(checkpoint)
+    assert json.loads(controller['parameters'][0]['session_overrides_json'])['parallel'] == {
+        'front_model_path': str(checkpoint), 'rear_model_path': str(checkpoint)}
 
 
 def test_all_camera_python_files_compile_even_without_ros():

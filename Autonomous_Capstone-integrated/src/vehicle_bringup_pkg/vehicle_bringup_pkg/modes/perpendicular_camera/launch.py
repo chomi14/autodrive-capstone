@@ -12,7 +12,8 @@ from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node, SetParameter
 
 from vehicle_bringup_pkg.mode_launch import vehicle_remappings, vehicle_io_nodes
-from skku_track_drive_pkg.modes.perpendicular_camera.configuration import MODEL_TOPIC, TUNING_TOPIC, load_config
+from skku_track_drive_pkg.modes.perpendicular_camera.configuration import (MODEL_TOPIC, TUNING_TOPIC,
+                                                                          load_config, parallel_model_paths)
 from skku_track_drive_pkg.modes.perpendicular_camera.core import ControlConfig
 from skku_track_drive_pkg.modes.perpendicular_camera.model import model_path
 
@@ -46,12 +47,18 @@ def assemble(context, preview):
     for role in ('front', 'rear'):
         overrides[role] = model_path(LaunchConfiguration(role + '_model').perform(context) or data[role]['model_path'])
         devices[role] = LaunchConfiguration(role + '_camera_device').perform(context) or data[role]['device']
-    parallel = LaunchConfiguration('parallel_model').perform(context) or data['parallel']['model_path']
-    if parallel:
+    parallel_paths = parallel_model_paths(data)
+    shared_parallel = LaunchConfiguration('parallel_model').perform(context)
+    model_device = LaunchConfiguration('device', default='').perform(context)
+    for role, configured in parallel_paths.items():
+        role_override = LaunchConfiguration(f'parallel_{role}_model', default='').perform(context)
+        path_to_resolve = role_override or shared_parallel or configured
         try:
-            parallel = model_path(parallel)
+            parallel_paths[role] = model_path(path_to_resolve) if path_to_resolve else ''
         except FileNotFoundError as exc:
-            raise FileNotFoundError(f'Parallel segmentation checkpoint missing: {parallel}') from exc
+            raise FileNotFoundError(f'Parallel segmentation checkpoint missing ({role}): {path_to_resolve}') from exc
+    if any(parallel_paths.values()) and not all(parallel_paths.values()):
+        raise ValueError('Configure parallel segmentation checkpoints for both cameras')
     if source == 'camera':
         a, b = (os.path.realpath(devices[role]) for role in ('front', 'rear'))
         if a == b or (os.path.exists(a) and os.path.exists(b) and os.path.samefile(a, b)):
@@ -94,14 +101,19 @@ def assemble(context, preview):
                           name=f'parking_{role}_perception', namespace=namespace, remappings=remappings,
                           output='screen', parameters=[{
                               'config_file': path, 'camera_role': role, 'model_override': overrides[role],
-                              'parallel_model_override': parallel}])
+                              'model_device_override': model_device,
+                              'parallel_model_override': parallel_paths[role]}])
         actions.append(perception)
         watched.append(perception)
     session_overrides = {role: {
         'model_path': str(Path(overrides[role]).expanduser().resolve()),
         'device': devices[role]} for role in ('front', 'rear')}
-    if parallel:
-        session_overrides['parallel'] = {'model_path': parallel}
+    if model_device:
+        for role in ('front', 'rear'):
+            session_overrides[role]['model_device'] = model_device
+    if all(parallel_paths.values()):
+        session_overrides['parallel'] = {f'{role}_model_path': checkpoint
+                                         for role, checkpoint in parallel_paths.items()}
     controller = Node(package='skku_track_drive_pkg', executable='camera_parking_controller_node',
                       name='perpendicular_camera_controller', namespace=namespace, output='screen', remappings=remappings,
                       parameters=[{'config_file': path, 'preview': preview, 'cmd_topic': topic,
@@ -132,6 +144,8 @@ def description(preview):
             DeclareLaunchArgument('gui', default_value='true'),
             DeclareLaunchArgument('parallel_model', default_value='',
                                   description='Shared front/rear segmentation checkpoint for parallel parking'),
+            DeclareLaunchArgument('device', default_value='',
+                                  description='Override the inference device for both parking cameras'),
             DeclareLaunchArgument('use_sim_time', default_value='false'),
             DeclareLaunchArgument('command_timeout', default_value='0.5'),
             DeclareLaunchArgument('ui_timeout', default_value='0.75'),
@@ -141,6 +155,7 @@ def description(preview):
             DeclareLaunchArgument('calibration_tolerance', default_value='35')]
     for role in ('front', 'rear'):
         args.extend([DeclareLaunchArgument(role + '_camera_device', default_value=''),
-                     DeclareLaunchArgument(role + '_model', default_value='')])
+                     DeclareLaunchArgument(role + '_model', default_value=''),
+                     DeclareLaunchArgument(f'parallel_{role}_model', default_value='')])
     return LaunchDescription(args + [SetParameter(name='use_sim_time', value=LaunchConfiguration('use_sim_time')),
                                     OpaqueFunction(function=lambda context: assemble(context, preview))])

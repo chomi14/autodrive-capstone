@@ -25,11 +25,16 @@ REASONS = {
     'PARKING_MODEL_WAIT_FRESH': '전환된 모델의 새 영상 대기',
     'PARALLEL_ROADSIDE_ACQUIRED': '평행주차 통로선 검출 — 우조향 출차에서 선 추종으로 전환',
     'PARALLEL_ROADSIDE_MISSING': '평행주차 통로선 미검출 — 직진하며 탐색',
-    'PARALLEL_TARGET_CONFLICT': '평행주차 목표 칸 판정 상충 — 후진 시작 보류',
-    'PARALLEL_APPROACH_LIMIT': '출차 직진 구간 종료 — 평행주차 후진 위치 미확보',
-    'PARALLEL_REVERSE_POSITION_REACHED': '평행주차 후진 시작 위치 도달',
-    'PARALLEL_INSERT_ANGLE_REACHED': '목표 칸 진입 각도 도달 — 직진 후진',
-    'PARALLEL_FAR_LINE_ACQUIRED': '안쪽 평행주차선이 조향 범위에 도달 — 거리·각도로 추종',
+    'PARALLEL_FRONT_NOT_ALIGNED': '전방 통로선과 평행해지도록 조향 중',
+    'PARALLEL_FRONT_VEHICLE_FOUND': '전방 차량 검출 — 통로선 추종 유지',
+    'PARALLEL_FRONT_CLEAR': '전방 차량 연속 미검출 확인 중',
+    'PARALLEL_APPROACH_LIMIT': '출차 직진 구간 종료 — 평행주차 우회전 위치 미확보',
+    'PARALLEL_TIMED_FORWARD_RIGHT': '평행주차 최대 우조향 전진 중',
+    'PARALLEL_TIMED_FORWARD_COMPLETE': '평행주차 우회전 전진 완료 — 후진 전환을 위해 정지',
+    'PARALLEL_TIMED_REVERSE_LEFT': '평행주차 최대 좌조향 후진 중',
+    'PARALLEL_TIMED_REVERSE_LEFT_COMPLETE': '고정 좌조향 후진 완료 — 직진 후진 시작',
+    'PARALLEL_TIMED_REVERSE_STRAIGHT': '평행주차 직진 후진 중',
+    'PARALLEL_TIMED_REVERSE_STRAIGHT_COMPLETE': '직진 후진 시간 완료 — 후방 거리·각도 제어 시작',
     'PARALLEL_FAR_LINE_LOST_USING_ROADSIDE': '안쪽 선 미검출 — 통로쪽 선으로 후진 조향',
     'PARALLEL_REAR_GEOMETRY_MISSING': '후방 평행주차 깊이 또는 주차선 각도 미검출',
     'PARALLEL_REVERSE_COMMAND_HELD': '후방 선 미검출 — 이전 조향·PWM 유지',
@@ -73,6 +78,8 @@ def reason_text(reason):
         return f'고정 우조향 후진 {detail}초 완료'
     if code == 'EXIT_RIGHT_COMPLETE':
         return f'출차 우조향 전진 {detail}초 완료'
+    if code == 'PARALLEL_FRONT_CLEAR_COMPLETE':
+        return f'평행 정렬 중 전방 차량 {detail}프레임 연속 미검출 — 최대 우조향 전진'
     if code == 'STATE_TIMEOUT':
         return f'상태 제한 시간 초과 ({detail})'
     if code == 'OBSERVATION_LOSS_TIMEOUT':
