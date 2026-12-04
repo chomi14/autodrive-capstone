@@ -258,10 +258,28 @@ def test_parallel_bev_and_control_apply_without_overwriting_perpendicular_settin
         'revision': 0, 'cameras': {}, 'parallel_cameras': {'front': {'persp_src': new_points}},
     }))
     gain = SimpleNamespace(name='parallel_far_angle_gain', value=18.0)
-    assert obj.on_parameters([edit, gain]).successful
+    bottom = SimpleNamespace(name='parallel_vehicle_stop_bottom_y', value=.97)
+    area = SimpleNamespace(name='parallel_vehicle_stop_area_ratio', value=.28)
+    exit_hold = SimpleNamespace(name='parallel_exit_hold_s', value=4.5)
+    exit_reverse = SimpleNamespace(name='parallel_exit_reverse_left_s', value=1.5)
+    rear_x = SimpleNamespace(name='parallel_rear_target_x', value=.65)
+    rear_position = SimpleNamespace(name='parallel_rear_position_gain', value=80.0)
+    rear_angle = SimpleNamespace(name='parallel_rear_angle_gain', value=5.0)
+    roadside_reverse = SimpleNamespace(name='parallel_roadside_reverse_s', value=4.0)
+    front_before = (obj.core.p.parallel_target_x, obj.core.p.parallel_position_gain, obj.core.p.parallel_angle_gain)
+    assert obj.on_parameters([edit, gain, bottom, area, exit_hold, exit_reverse,
+                              rear_x, rear_position, rear_angle, roadside_reverse]).successful
     assert obj.data['parallel']['front']['persp_src'] == new_points
     assert obj.data['front']['persp_src'] == original
     assert obj.core.p.parallel_far_angle_gain == 18.0
+    assert obj.core.p.parallel_vehicle_stop_bottom_y == .97
+    assert obj.core.p.parallel_vehicle_stop_area_ratio == .28
+    assert obj.core.p.parallel_exit_hold_s == 4.5
+    assert obj.core.p.parallel_exit_reverse_left_s == 1.5
+    assert obj.core.p.parallel_roadside_reverse_s == 4.0
+    assert (obj.core.p.parallel_target_x, obj.core.p.parallel_position_gain, obj.core.p.parallel_angle_gain) == front_before
+    assert (obj.core.p.parallel_rear_target_x, obj.core.p.parallel_rear_position_gain,
+            obj.core.p.parallel_rear_angle_gain) == (.65, 80.0, 5.0)
 
 
 def test_perception_preserves_stamp_rejects_duplicate_and_accepts_replay_clock_reset():

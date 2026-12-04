@@ -11,9 +11,22 @@ from .observations import axis_error
 from .status import reason_text
 
 
+PARALLEL_APPROACH_STATES = ('PARALLEL_APPROACH', 'PARALLEL_APPROACH_REAR_ROADSIDE', 'PARALLEL_SEEK_TURN')
+PARALLEL_ROADSIDE_PAUSES = {
+    'PARALLEL_ROADSIDE_PAUSE_BEFORE_REVERSE': 'PARALLEL_ROADSIDE_REVERSE',
+    'PARALLEL_ROADSIDE_PAUSE_BEFORE_FORWARD': 'PARALLEL_SEEK_TURN',
+}
 PARALLEL_REVERSE_STATES = ('PARALLEL_PAUSE', 'PARALLEL_REVERSE_LEFT',
                            'PARALLEL_REVERSE_STRAIGHT', 'PARALLEL_FAR_ALIGN')
 PARALLEL_TIMED_REVERSE_STATES = ('PARALLEL_REVERSE_LEFT', 'PARALLEL_REVERSE_STRAIGHT')
+PARALLEL_EXIT_MANEUVER = {
+    # Duration parameter, steering direction, drive direction, next state.
+    'PARALLEL_EXIT_FIRST_RIGHT': ('parallel_exit_first_right_s', 1, 1, 'PARALLEL_EXIT_REVERSE_LEFT'),
+    'PARALLEL_EXIT_REVERSE_LEFT': ('parallel_exit_reverse_left_s', -1, -1, 'PARALLEL_EXIT_SECOND_RIGHT'),
+    'PARALLEL_EXIT_SECOND_RIGHT': ('parallel_exit_second_right_s', 1, 1, 'PARALLEL_EXIT_FORWARD_LEFT'),
+    'PARALLEL_EXIT_FORWARD_LEFT': ('parallel_exit_forward_left_s', -1, 1, 'PARALLEL_EXIT_STRAIGHT'),
+    'PARALLEL_EXIT_STRAIGHT': ('parallel_exit_straight_s', 0, 1, 'FINISHED'),
+}
 
 
 @dataclass(frozen=True)
@@ -52,21 +65,32 @@ class ControlConfig:
     maneuver_timeout_s: float = 25.0
     parallel_forward_pwm: int = 70
     parallel_reverse_pwm: int = 60
+    parallel_roadside_reverse_s: float = 6.0
     parallel_forward_right_s: float = 6.0
     parallel_reverse_left_s: float = 3.0
     parallel_reverse_straight_s: float = 3.0
     parallel_target_x: float = 0.35
     parallel_position_gain: float = 135.0
     parallel_angle_gain: float = 8.771929824561404
+    parallel_rear_target_x: float = 0.58
+    parallel_rear_position_gain: float = 135.0
+    parallel_rear_angle_gain: float = 8.771929824561404
     parallel_turn_clear_frames: int = 15
-    parallel_turn_align_yaw_rad: float = 0.20
     parallel_row_width_ratio: float = 0.22
     parallel_slot_length_ratio: float = 0.36
     parallel_rear_reference_y: float = 1.0
     parallel_stop_depth: float = 0.55
-    parallel_align_yaw_rad: float = 0.18
+    parallel_vehicle_stop_bottom_y: float = 0.99
+    parallel_vehicle_stop_area_ratio: float = 0.30
     parallel_far_position_gain: float = 8.0
     parallel_far_angle_gain: float = 24.0
+    parallel_exit_pwm: int = 110
+    parallel_exit_hold_s: float = 5.0
+    parallel_exit_first_right_s: float = 1.0
+    parallel_exit_reverse_left_s: float = 1.0
+    parallel_exit_second_right_s: float = 2.0
+    parallel_exit_forward_left_s: float = 5.0
+    parallel_exit_straight_s: float = 10.0
 
     def __post_init__(self):
         # Exact types catch quoted booleans/integers and NaNs before arming.
@@ -82,24 +106,22 @@ class ControlConfig:
             raise ValueError('Invalid confirmation or steering limits')
         if not all(1 <= pwm <= 255 for pwm in (self.forward_pwm, self.reverse_pwm,
                                                self.escape_pwm, self.exit_pwm, self.parallel_forward_pwm,
-                                               self.parallel_reverse_pwm)):
+                                               self.parallel_reverse_pwm, self.parallel_exit_pwm)):
             raise ValueError('PWM must be in 1..255')
         if not -self.max_steering <= self.align_steering < 0:
             raise ValueError('align_steering must request a left turn within the output range')
         for name in ('front_target_x', 'rear_target_x', 'front_limit_stop_y',
-                     'parallel_target_x', 'parallel_rear_reference_y'):
+                     'parallel_target_x', 'parallel_rear_target_x', 'parallel_rear_reference_y'):
             if not 0 <= getattr(self, name) <= 1:
                 raise ValueError(f'{name} outside normalized image')
         for name in ('parallel_row_width_ratio', 'parallel_slot_length_ratio'):
             if not 0 < getattr(self, name) < .5:
                 raise ValueError(f'{name} must be in (0, .5)')
-        if not 0 < self.parallel_stop_depth < 1:
-            raise ValueError('Parallel stop depth must be in (0, 1)')
-        if not 0 < self.parallel_turn_align_yaw_rad < math.pi/2:
-            raise ValueError('Parallel turn alignment yaw tolerance must be in (0, pi/2)')
-        if not 0 < self.parallel_align_yaw_rad < math.pi/2:
-            raise ValueError('Parallel alignment yaw tolerance must be in (0, pi/2)')
+        for name in ('parallel_stop_depth', 'parallel_vehicle_stop_bottom_y', 'parallel_vehicle_stop_area_ratio'):
+            if not 0 < getattr(self, name) < 1:
+                raise ValueError(f'{name} must be in (0, 1)')
         if min(self.parallel_position_gain, self.parallel_angle_gain,
+               self.parallel_rear_position_gain, self.parallel_rear_angle_gain,
                self.parallel_far_position_gain, self.parallel_far_angle_gain) < 0:
             raise ValueError('Parallel steering gains must be nonnegative')
         if not 0 <= self.end_steering_y < self.end_stop_y <= 1:
@@ -127,6 +149,7 @@ class CameraParkingCore:
         self.model = 'perpendicular'
         self.parallel_switch_ns = 0
         self.parallel_target = 0
+        self.parallel_exit_hold_reason = ''
         self.enter('SEARCHING_SPACE', now_ns, reason)
         self.search_frame_stamp = 0
         self.was_armed = False
@@ -143,6 +166,7 @@ class CameraParkingCore:
         self.missing_count = 0
         self.parallel_turn_count = 0
         self.parallel_frame_stamp = 0
+        self.parallel_vehicle_seen = False
         self.last_reverse_command = None
         self.exit_command_active = False
         self.reason = reason
@@ -152,8 +176,16 @@ class CameraParkingCore:
                 self.on_transition(self.transition)
 
     def fail(self, reason, now_ns):
+        if self.state in PARALLEL_REVERSE_STATES and reason in (
+                f'STATE_TIMEOUT: {self.state}', 'OBSERVATION_LOSS_TIMEOUT: PARALLEL_REAR_GEOMETRY_MISSING'):
+            return self._start_parallel_exit(now_ns, reason)
         self.fault = reason
         self.enter('FAULT_STOP', now_ns, reason)
+        return MotionCommand()
+
+    def _start_parallel_exit(self, now_ns, reason):
+        self.parallel_exit_hold_reason = 'PARALLEL_EXIT_HOLD: ' + reason
+        self.enter('PARALLEL_EXIT_HOLD', now_ns, self.parallel_exit_hold_reason)
         return MotionCommand()
 
     def command(self, steering=0.0, speed=0):
@@ -198,7 +230,7 @@ class CameraParkingCore:
                 and not self._observation_problem('front', obs, now_ns)):
             self.search_frame_stamp = obs.stamp_ns
             self.missing_count = 0 if obs.space_found else self.missing_count + 1
-        if (self.state != 'PARALLEL_APPROACH' or not self.was_armed
+        if (self.state not in PARALLEL_APPROACH_STATES or not self.was_armed
                 or obs.stamp_ns <= self.parallel_frame_stamp):
             return
         if (self.parallel_frame_stamp
@@ -209,38 +241,92 @@ class CameraParkingCore:
             self.parallel_turn_count = 0
             return
         front = obs.parallel
-        # Slot numbers are displayed for diagnosis. Only the front line and
-        # raw-frame vehicle detections control the turn trigger.
+        # Slot numbers are displayed for diagnosis. The turn trigger uses
+        # vehicle detections from the front camera's raw frame.
         if front.route_target in (2, 3) and not self.parallel_target:
             self.parallel_target = front.route_target
-        aligned = front.roadside.found and abs(axis_error(front.roadside.yaw)) <= self.p.parallel_turn_align_yaw_rad
-        if aligned and not front.vehicle_found:
-            self.parallel_turn_count = min(self.parallel_turn_count+1, self.p.parallel_turn_clear_frames)
-        else:
+        if self.state != 'PARALLEL_SEEK_TURN':
+            return
+        if front.vehicle_found:
+            self.parallel_vehicle_seen = True
             self.parallel_turn_count = 0
+        elif self.parallel_vehicle_seen:
+            self.parallel_turn_count = min(self.parallel_turn_count+1, self.p.parallel_turn_clear_frames)
 
-    def _approach_parallel(self, obs, now_ns):
+    def _reverse_along_roadside(self, obs, dt, now_ns):
         p = self.p
+        if self.exit_command_active:
+            self.elapsed += dt
+        if self.elapsed + 1e-9 >= p.parallel_roadside_reverse_s:
+            self.enter('PARALLEL_ROADSIDE_PAUSE_BEFORE_FORWARD', now_ns, 'PARALLEL_ROADSIDE_REVERSE_COMPLETE')
+            return MotionCommand()
+        road = obs.parallel.roadside
+        if not road.found:
+            return self._wait('PARALLEL_REAR_ROADSIDE_MISSING', dt, now_ns)
+        error, yaw = road.x-p.parallel_rear_target_x, axis_error(road.yaw)
+        self.errors = {'rear_center': error, 'rear_yaw': yaw}
+        self.reason = 'PARALLEL_ROADSIDE_REVERSE'
+        self.loss_elapsed = 0.0
+        self.exit_command_active = True
+        return self.command(-(p.parallel_rear_position_gain*error + p.parallel_rear_angle_gain*yaw),
+                            -p.parallel_reverse_pwm)
+
+    def _approach_parallel(self, obs, rear, dt, now_ns, stale_cameras):
+        p = self.p
+        if self.exit_command_active:
+            self.elapsed += dt
         if self.elapsed >= p.exit_straight_s:
             return self.fail('PARALLEL_APPROACH_LIMIT', now_ns)
         front = obs.parallel
         road = front.roadside
-        error, yaw = (road.x-p.parallel_target_x, axis_error(road.yaw)) if road.found else (0.0, 0.0)
-        self.errors = {'center': error, 'yaw': yaw} if road.found else {}
-        self.observe_front(obs, now_ns)
-        if not road.found:
-            self.reason = 'PARALLEL_ROADSIDE_MISSING'
-        elif abs(yaw) > p.parallel_turn_align_yaw_rad:
-            self.reason = 'PARALLEL_FRONT_NOT_ALIGNED'
-        elif front.vehicle_found:
-            self.reason = 'PARALLEL_FRONT_VEHICLE_FOUND'
-        else:
-            self.reason = 'PARALLEL_FRONT_CLEAR'
-        steering = p.parallel_position_gain*error + p.parallel_angle_gain*yaw
-        if self.parallel_turn_count >= p.parallel_turn_clear_frames:
-            self.enter('PARALLEL_FORWARD_RIGHT', now_ns, f'PARALLEL_FRONT_CLEAR_COMPLETE: {p.parallel_turn_clear_frames}',
+        if self.state == 'PARALLEL_APPROACH' and road.found:
+            elapsed = self.elapsed
+            self.enter('PARALLEL_APPROACH_REAR_ROADSIDE', now_ns, 'PARALLEL_ROADSIDE_ACQUIRED',
                        observation_stamp_ns=obs.stamp_ns)
-            steering = p.max_steering
+            self.elapsed = elapsed
+        self.observe_front(obs, now_ns)
+        if self.state == 'PARALLEL_APPROACH_REAR_ROADSIDE':
+            rear_problem = self._observation_problem('rear', rear, now_ns, 'rear' in stale_cameras)
+            if not rear_problem and rear.model == self.model and rear.parallel.roadside.found:
+                self.enter('PARALLEL_ROADSIDE_PAUSE_BEFORE_REVERSE', now_ns, 'PARALLEL_REAR_ROADSIDE_ACQUIRED')
+                return MotionCommand()
+            if not road.found:
+                return self._wait('PARALLEL_ROADSIDE_LOST', dt, now_ns)
+        steering = 0.0
+        if road.found:
+            error, yaw = road.x-p.parallel_target_x, axis_error(road.yaw)
+            self.errors = {'center': error, 'yaw': yaw}
+            steering = p.parallel_position_gain*error + p.parallel_angle_gain*yaw
+            if self.state == 'PARALLEL_APPROACH_REAR_ROADSIDE':
+                self.reason = 'PARALLEL_WAIT_REAR_ROADSIDE'
+            elif front.vehicle_found:
+                self.reason = 'PARALLEL_FRONT_VEHICLE_FOUND'
+            else:
+                self.reason = 'PARALLEL_FRONT_CLEAR' if self.parallel_vehicle_seen else 'PARALLEL_WAIT_VEHICLE'
+        elif self.state == 'PARALLEL_SEEK_TURN':
+            problem = self._observation_problem('rear', rear, now_ns, 'rear' in stale_cameras)
+            if problem:
+                return self._wait(problem, dt, now_ns)
+            if rear.model != self.model:
+                return self._wait('PARKING_MODEL_WAIT_FRESH', dt, now_ns)
+            rear_road = rear.parallel.roadside
+            if not rear_road.found:
+                return self._wait('PARALLEL_ROADSIDE_LOST', dt, now_ns)
+            error, yaw = rear_road.x-p.parallel_rear_target_x, axis_error(rear_road.yaw)
+            self.errors = {'rear_center': error, 'rear_yaw': yaw}
+            # The rear view mirrors the lateral error. Forward travel changes
+            # the heading correction's sign from the reverse controller.
+            steering = -p.parallel_rear_position_gain*error + p.parallel_rear_angle_gain*yaw
+            self.reason = 'PARALLEL_FORWARD_USING_REAR_ROADSIDE'
+        else:
+            self.reason = 'PARALLEL_ROADSIDE_MISSING'
+        if self.parallel_turn_count >= p.parallel_turn_clear_frames:
+            reason = f'PARALLEL_FRONT_CLEAR_COMPLETE: {p.parallel_turn_clear_frames}'
+            self.enter('PARALLEL_FORWARD_RIGHT', now_ns, reason,
+                       observation_stamp_ns=obs.stamp_ns)
+            self.exit_command_active = True
+            return self.command(p.max_steering, p.parallel_forward_pwm)
+        self.loss_elapsed = 0.0
         self.exit_command_active = True
         return self.command(steering, p.parallel_forward_pwm)
 
@@ -250,8 +336,14 @@ class CameraParkingCore:
         self.reason = 'ACTIVE'
         if self.state not in PARALLEL_TIMED_REVERSE_STATES or self.last_reverse_command is not None:
             self.elapsed += dt
-        depth = 1-view.far_gap if view.far_gap is not None else view.depth
-        yaw = view.far_yaw_error if view.far_yaw_error is not None else view.yaw_error
+        use_far = view.far_gap is not None and view.far_gap > 0
+        if use_far:
+            depth, yaw = 1-view.far_gap, view.far_yaw_error
+        elif view.far_gap is None or view.roadside.found:
+            depth, yaw = view.depth, view.yaw_error
+        else:
+            # A nonpositive gap gives no usable distance for approaching the line.
+            depth, yaw = None, None
         self.errors = {'depth': depth, 'yaw': yaw}
         if self.state == 'PARALLEL_PAUSE':
             if self.elapsed + 1e-9 < p.direction_pause_s:
@@ -261,8 +353,6 @@ class CameraParkingCore:
                        observation_stamp_ns=obs.stamp_ns)
         if self.elapsed >= p.maneuver_timeout_s:
             return self.fail('STATE_TIMEOUT: ' + self.state, now_ns)
-        if view.far_gap is not None and view.far_gap <= 0:
-            return self.fail('PARALLEL_FAR_LINE_REACHED', now_ns)
         if self.state == 'PARALLEL_REVERSE_LEFT' and self.elapsed + 1e-9 < p.parallel_reverse_left_s:
             self.reason = 'PARALLEL_TIMED_REVERSE_LEFT'
             self.loss_elapsed = 0.0
@@ -282,6 +372,9 @@ class CameraParkingCore:
             self.enter('PARALLEL_FAR_ALIGN', now_ns, 'PARALLEL_TIMED_REVERSE_STRAIGHT_COMPLETE',
                        observation_stamp_ns=obs.stamp_ns)
             self.last_reverse_command = last_command
+        if (view.vehicle_bottom_y is not None and view.vehicle_bottom_y >= p.parallel_vehicle_stop_bottom_y
+                and view.vehicle_area_ratio >= p.parallel_vehicle_stop_area_ratio):
+            return self._start_parallel_exit(now_ns, 'PARALLEL_PARKED')
         if depth is None or yaw is None:
             if self.last_reverse_command is not None:
                 self.reason = 'PARALLEL_REVERSE_COMMAND_HELD'
@@ -289,16 +382,46 @@ class CameraParkingCore:
             self.elapsed -= dt
             return self._wait('PARALLEL_REAR_GEOMETRY_MISSING', dt, now_ns)
         self.loss_elapsed = 0.0
-        if view.far_gap is not None and depth >= p.parallel_stop_depth and abs(yaw) <= p.parallel_align_yaw_rad:
-            self.enter('FINISHED', now_ns, 'PARALLEL_PARKED')
-            return MotionCommand()
-        if view.far_gap is None:
-            self.reason = 'PARALLEL_FAR_LINE_LOST_USING_ROADSIDE'
+        if not use_far:
+            self.reason = 'PARALLEL_FAR_LINE_UNUSABLE_USING_ROADSIDE'
         # A left turn while backing yaws the body away from the parking row.
         # The rear BEV then has negative angle error, so -gain*yaw unwinds right.
         steer = p.parallel_far_position_gain*(depth-p.parallel_stop_depth) - p.parallel_far_angle_gain*yaw
         self.last_reverse_command = self.command(steer, -p.parallel_reverse_pwm)
         return self.last_reverse_command
+
+    def _parallel_exit(self, dt, now_ns, front, rear, stale_cameras):
+        p = self.p
+        state = self.state
+        if state == 'PARALLEL_EXIT_HOLD':
+            self.elapsed += dt
+            if self.elapsed + 1e-9 < p.parallel_exit_hold_s:
+                self.reason = self.parallel_exit_hold_reason
+                return MotionCommand()
+            next_state = 'PARALLEL_EXIT_FIRST_RIGHT'
+        else:
+            duration, _, _, following = PARALLEL_EXIT_MANEUVER[state]
+            if self.exit_command_active:
+                self.elapsed += dt
+            next_state = following if self.elapsed + 1e-9 >= getattr(p, duration) else state
+
+        if next_state == 'FINISHED':
+            self.enter('FINISHED', now_ns, 'PARALLEL_EXIT_COMPLETE')
+            return MotionCommand()
+
+        _, steering, direction, _ = PARALLEL_EXIT_MANEUVER[next_state]
+        camera, obs = ('rear', rear) if direction < 0 else ('front', front)
+        problem = self._observation_problem(camera, obs, now_ns, camera in stale_cameras)
+        if problem:
+            return self._wait(problem, dt, now_ns)
+        if obs.model != self.model:
+            return self._wait('PARKING_MODEL_WAIT_FRESH', dt, now_ns)
+        if next_state != state:
+            self.enter(next_state, now_ns, next_state, observation_stamp_ns=obs.stamp_ns)
+        self.loss_elapsed = 0.0
+        self.reason = next_state
+        self.exit_command_active = True
+        return self.command(steering*p.max_steering, direction*p.parallel_exit_pwm)
 
     def step(self, dt, now_ns, armed, front=None, rear=None, *, stale_cameras=()):
         p = self.p
@@ -315,15 +438,19 @@ class CameraParkingCore:
             self.barrier_ns = max(self.barrier_ns, now_ns)
             self.missing_count = 0
             self.parallel_turn_count = 0
+            self.parallel_vehicle_seen = False
             self.last_reverse_command = None
             self.exit_command_active = False
             self.was_armed = True
         if self.state in ('FAULT_STOP', 'FINISHED'):
-            self.reason = self.fault or ('PARALLEL_PARKED' if self.model == 'parallel' else 'FINISHED')
+            self.reason = self.fault or ('PARALLEL_EXIT_COMPLETE' if self.model == 'parallel' else 'FINISHED')
             return MotionCommand()
         if self.require_calibration and not p.calibration_confirmed:
             self.reason = 'CALIBRATION_NOT_CONFIRMED'
             return MotionCommand()
+
+        if self.state == 'PARALLEL_EXIT_HOLD' or self.state in PARALLEL_EXIT_MANEUVER:
+            return self._parallel_exit(dt, now_ns, front, rear, stale_cameras)
 
         if self.state == 'STOPPED':
             self.reason = 'PARKED'
@@ -332,8 +459,16 @@ class CameraParkingCore:
                 self.enter('ESCAPE', now_ns, 'PARKED_HOLD_COMPLETE')
             return MotionCommand()
 
+        if self.state in PARALLEL_ROADSIDE_PAUSES:
+            self.elapsed += dt
+            self.reason = self.state
+            if self.elapsed + 1e-9 >= p.direction_pause_s:
+                next_state = PARALLEL_ROADSIDE_PAUSES[self.state]
+                self.enter(next_state, now_ns, next_state)
+            return MotionCommand()
+
         camera = ('rear' if self.state in ('DIRECTION_PAUSE', 'REVERSE_RIGHT', 'PARKING_IN',
-                                           *PARALLEL_REVERSE_STATES) else 'front')
+                                           'PARALLEL_ROADSIDE_REVERSE', *PARALLEL_REVERSE_STATES) else 'front')
         obs = rear if camera == 'rear' else front
         problem = self._observation_problem(camera, obs, now_ns, camera in stale_cameras)
         if problem:
@@ -349,6 +484,8 @@ class CameraParkingCore:
 
         if self.state in PARALLEL_REVERSE_STATES:
             return self._reverse_parallel(obs, dt, now_ns)
+        if self.state == 'PARALLEL_ROADSIDE_REVERSE':
+            return self._reverse_along_roadside(obs, dt, now_ns)
         if self.state == 'PARALLEL_FORWARD_RIGHT':
             if self.exit_command_active:
                 self.elapsed += dt
@@ -359,11 +496,8 @@ class CameraParkingCore:
             self.loss_elapsed = 0.0
             self.exit_command_active = True
             return self.command(p.max_steering, p.parallel_forward_pwm)
-        if self.state == 'PARALLEL_APPROACH':
-            self.loss_elapsed = 0.0
-            if self.exit_command_active:
-                self.elapsed += dt
-            return self._approach_parallel(obs, now_ns)
+        if self.state in PARALLEL_APPROACH_STATES:
+            return self._approach_parallel(obs, rear, dt, now_ns, stale_cameras)
 
         # Count intervals after an exit command, including the first command
         # after resuming from a stopped or stale-camera interval.
@@ -461,11 +595,13 @@ class CameraParkingCore:
                 self.exit_command_active = True
                 return self.command(p.max_steering, p.exit_pwm)
             if self.parallel_enabled:
-                reason = ('PARALLEL_ROADSIDE_ACQUIRED' if roadside_acquired else
-                          f'EXIT_RIGHT_COMPLETE: {p.exit_turn_s:g}')
-                self.enter('PARALLEL_APPROACH', now_ns, reason,
-                           observation_stamp_ns=obs.stamp_ns)
-                return self._approach_parallel(obs, now_ns)
+                if roadside_acquired:
+                    self.enter('PARALLEL_APPROACH_REAR_ROADSIDE', now_ns, 'PARALLEL_ROADSIDE_ACQUIRED',
+                               observation_stamp_ns=obs.stamp_ns)
+                else:
+                    self.enter('PARALLEL_APPROACH', now_ns, f'EXIT_RIGHT_COMPLETE: {p.exit_turn_s:g}',
+                               observation_stamp_ns=obs.stamp_ns)
+                return self._approach_parallel(obs, rear, dt, now_ns, stale_cameras)
             self.enter('FINAL_STRAIGHT', now_ns, f'EXIT_RIGHT_COMPLETE: {p.exit_turn_s:g}',
                        observation_stamp_ns=obs.stamp_ns)
 

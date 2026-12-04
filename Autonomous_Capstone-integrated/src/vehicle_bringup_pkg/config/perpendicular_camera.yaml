@@ -33,11 +33,23 @@ control:
   exit_turn_s: 10.0
   exit_straight_s: 20.0
   parallel_target_x: 0.35
+  parallel_roadside_reverse_s: 6.0
+  parallel_rear_target_x: 0.58
+  parallel_rear_position_gain: 135.0
+  parallel_rear_angle_gain: 8.771929824561404
   parallel_turn_clear_frames: 15
-  parallel_turn_align_yaw_rad: 0.20
   parallel_forward_right_s: 6.0
   parallel_reverse_left_s: 3.0
   parallel_reverse_straight_s: 3.0
+  parallel_vehicle_stop_bottom_y: 0.99
+  parallel_vehicle_stop_area_ratio: 0.30
+  parallel_exit_pwm: 110
+  parallel_exit_hold_s: 5.0
+  parallel_exit_first_right_s: 1.0
+  parallel_exit_reverse_left_s: 1.0
+  parallel_exit_second_right_s: 2.0
+  parallel_exit_forward_left_s: 5.0
+  parallel_exit_straight_s: 10.0
   search_timeout_s: 60.0
   maneuver_timeout_s: 25.0
 

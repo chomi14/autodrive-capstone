@@ -43,6 +43,8 @@ class ParallelView:
     far_gap: float | None = None
     far_yaw_error: float | None = None
     vehicle_found: bool = False
+    vehicle_bottom_y: float | None = None
+    vehicle_area_ratio: float = 0.0
 
     def __post_init__(self):
         if not isinstance(self.roadside, Line) or any(not isinstance(bay, ParallelBay) for bay in self.bays):
@@ -56,6 +58,10 @@ class ParallelView:
             raise ValueError('Far line distance and heading must be reported together')
         if type(self.vehicle_found) is not bool:
             raise ValueError('Parallel vehicle detection flag must be a boolean')
+        if (self.vehicle_bottom_y is not None and not 0 <= self.vehicle_bottom_y <= 1
+                or not 0 <= self.vehicle_area_ratio <= 1
+                or (self.vehicle_bottom_y is None) != (self.vehicle_area_ratio == 0)):
+            raise ValueError('Invalid rear vehicle mask measurements')
 
 
 @dataclass(frozen=True)

@@ -149,6 +149,7 @@ def extract_parallel(frame, polygons, cfg, p, role, stamp_ns, frame_id=''):
     projected = {name: [] for name in PARALLEL_CLASSES}
     vehicles = []
     vehicle_found = False
+    vehicle_bottom_y, vehicle_area_ratio = None, 0.0
     for name in PARALLEL_CLASSES:
         for raw in polygons.get(name, []):
             poly = np.float32(raw)
@@ -156,6 +157,12 @@ def extract_parallel(frame, polygons, cfg, p, role, stamp_ns, frame_id=''):
                 continue
             if name == VEHICLE:
                 vehicle_found = True
+                if role == 'rear':
+                    # Measure a single instance in the camera image before the BEV warp.
+                    area_ratio = cv2.contourArea(poly) / (w*h)
+                    if area_ratio > vehicle_area_ratio:
+                        vehicle_area_ratio = area_ratio
+                        vehicle_bottom_y = float(np.max(poly[:, 1])) / h
             points = cv2.perspectiveTransform(poly.reshape(-1, 1, 2), matrix).reshape(-1, 2)
             visible = _clip(points, w, h)
             if len(visible) >= 3 and cv2.contourArea(visible) >= max(4, w*h*.00002):
@@ -200,7 +207,8 @@ def extract_parallel(frame, polygons, cfg, p, role, stamp_ns, frame_id=''):
         if road is not None:
             bays, route_target = _bays(projected, road, axis, normal, width, ref, vehicles,
                                        role, h, p.parallel_slot_length_ratio*h)
-    view = ParallelView(roadside, depth, yaw, bays, route_target, far_gap, far_yaw, vehicle_found)
+    view = ParallelView(roadside, depth, yaw, bays, route_target, far_gap, far_yaw, vehicle_found,
+                        vehicle_bottom_y, vehicle_area_ratio)
     obs = Observation(stamp_ns, role, frame_id, model='parallel', parallel=view)
     bev = mask_overlay(cv2.warpPerspective(frame, matrix, (w, h)), projected)
     return obs, mask_overlay(frame, polygons), bev

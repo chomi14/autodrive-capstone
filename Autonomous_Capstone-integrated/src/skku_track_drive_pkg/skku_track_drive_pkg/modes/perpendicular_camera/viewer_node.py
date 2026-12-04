@@ -219,10 +219,17 @@ class CameraParkingViewer(Node):
             nw, nh = max(1, int(iw * scale)), max(1, int(ih * scale))
             x, y = (w-nw)//2, 24 + (h-24-nh)//2
             frame = cv2.resize(image, (nw, nh))
+            parallel = self.status.get('model') == 'parallel'
+            if self.snapshot and parallel and role == 'rear' and view == 'segmentation':
+                target = self.snapshot['config']['control']['parallel_vehicle_stop_bottom_y']
+                row = min(nh-1, round(target*nh))
+                color = (70, 180, 255)
+                cv2.line(frame, (0, row), (nw-1, row), color, 1)
+                cv2.putText(frame, f'Stop y {target:.1%}', (4, max(12, row-4)),
+                            cv2.FONT_HERSHEY_SIMPLEX, .38, color, 1)
             if self.snapshot and view in ('oriented', 'bev'):
                 cfg = self.snapshot['config']
                 point_key = 'persp_src' if view == 'oriented' else 'persp_dst'
-                parallel = self.status.get('model') == 'parallel'
                 vision = dict(cfg[role], **cfg.get('parallel', {}).get(role, {})) if parallel else cfg[role]
                 corners = np.round(np.array(vision[point_key]).reshape(4, 2) * [nw-1, nh-1]).astype(np.int32)
                 cv2.polylines(frame, [corners], True, (255, 230, 50), 1)
@@ -231,14 +238,13 @@ class CameraParkingViewer(Node):
                     cv2.putText(frame, str(index), (min(px+5, nw-11), max(12, min(py, nh-4))),
                                 cv2.FONT_HERSHEY_SIMPLEX, .42, (255, 230, 50), 1)
                 if view == 'bev':
-                    if parallel and role == 'front':
-                        target = cfg['control']['parallel_target_x']
+                    if parallel:
+                        target_key = 'parallel_target_x' if role == 'front' else 'parallel_rear_target_x'
+                        target = cfg['control'][target_key]
                         column = round(target*(nw-1))
                         cv2.line(frame, (column, 0), (column, nh-1), (180, 220, 120), 1)
                         cv2.putText(frame, f'x={target:.2f}', (4, 14), cv2.FONT_HERSHEY_SIMPLEX,
                                     .4, (180, 220, 120), 1)
-                        limits = []
-                    elif parallel:
                         limits = []
                     elif role == 'front':
                         left, right = (round(cfg['front'][key] * (nw-1))
@@ -304,9 +310,23 @@ class CameraParkingViewer(Node):
             gap_text = f'{gap:.3f}' if gap is not None else '미검출'
             lines[1] = (f"평행주차 모델   통로선 x {actual}   목표 칸 {s.get('parallel_target') or '미확정'}"
                         f"   후방 깊이 {depth_text}   안쪽 선까지 {gap_text}   오차 {s.get('errors', {})}")
-            if s.get('state') == 'PARALLEL_APPROACH':
+            if s.get('state') == 'PARALLEL_ROADSIDE_REVERSE':
+                rear_road = rear_parallel.get('roadside') or {}
+                rear_x = f"{rear_road['x']:.3f}" if rear_road.get('found') else '미검출'
+                lines[1] += f'   후방 통로선 x {rear_x}'
+                if self.snapshot:
+                    target = self.snapshot['config']['control']['parallel_rear_target_x']
+                    lines[1] += f' / 목표 {target:.3f}'
+            elif s.get('state') == 'PARALLEL_SEEK_TURN':
                 goal = self.snapshot['config']['control']['parallel_turn_clear_frames'] if self.snapshot else '—'
                 lines[1] += f"   전방 차량 미검출 {s.get('parallel_turn_count', 0)}/{goal}프레임"
+            if self.snapshot:
+                control = self.snapshot['config']['control']
+                bottom = rear_parallel.get('vehicle_bottom_y')
+                area = rear_parallel.get('vehicle_area_ratio', 0.0)
+                y_text, area_text = (f'{bottom:.1%}', f'{area:.1%}') if bottom is not None else ('미검출', '—')
+                lines.append(f"후방 차량   하단 y {y_text} / 기준 {control['parallel_vehicle_stop_bottom_y']:.1%}"
+                             f"   마스크 면적 {area_text} / 기준 {control['parallel_vehicle_stop_area_ratio']:.1%}")
         if s.get('transition'):
             lines.append(s['transition'])
         if self.snapshot:

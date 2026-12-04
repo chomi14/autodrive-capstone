@@ -28,7 +28,8 @@ LEGACY_CONTROL_FIELDS = ('confirm_frames', 'align_confirm_frames', 'align_yaw_mi
                          'align_yaw_error_max_rad', 'outline_finish_y',
                          'final_straight_s', 'exit_position_gain', 'exit_angle_gain',
                          'parallel_insert_yaw_rad', 'parallel_approach_tolerance', 'parallel_far_track_gap',
-                         'parallel_entry_y', 'parallel_entry_tolerance')
+                         'parallel_entry_y', 'parallel_entry_tolerance', 'parallel_align_yaw_rad',
+                         'parallel_turn_align_yaw_rad')
 
 
 def _finite(values):
